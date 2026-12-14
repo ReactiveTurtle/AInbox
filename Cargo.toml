@@ -1,0 +1,25 @@
+[package]
+name = "ainbox"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[dependencies]
+file-rotate = "0.9.0"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "form", "tokio"] }
+eventsource-stream = "0.2.3"
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "async-await"] }
+getrandom = "0.4.3"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls-no-alpn", "stream", "multipart", "form", "query"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "sqlite", "tls-native-tls", "migrate", "macros"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "time", "net", "signal", "sync"] }
+tower-http = { version = "0.6.11", default-features = false, features = ["fs"] }
+utoipa = { version = "6.0.0", default-features = false, features = ["macros"] }
+utoipa-swagger-ui = { version = "10.0.2", default-features = false, features = ["axum", "vendored"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = "4.2.0"

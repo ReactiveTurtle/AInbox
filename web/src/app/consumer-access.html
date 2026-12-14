@@ -1,0 +1,245 @@
+<main class="owner-shell">
+  <header>
+    <div>
+      <p class="eyebrow">AInbox · управление доступом</p>
+      <h1>Потребители API</h1>
+      <p class="muted">
+        Отдельный ключ для каждого приложения. Только явно выбранные inbox и действия.
+      </p>
+    </div>
+    @if (!locked()) {
+      <button type="button" (click)="lock()">Заблокировать доступ</button>
+    }
+  </header>
+  <nav aria-label="Разделы AInbox">
+    <a href="/">Входящие и подключения</a><a href="/swagger-ui/">Документация API ↗</a>
+  </nav>
+  <p class="banner subtle">
+    Этот экран управляет ключами чтения. Публикация, ответы агенту и разрешения не выдаются.
+    Создание ключа не подключает приложение автоматически.
+  </p>
+  @if (error()) {
+    <p class="banner danger" role="alert">{{ error() }}</p>
+  }
+  @if (notice()) {
+    <p role="status">{{ notice() }}</p>
+  }
+  @if (locked()) {
+    <section class="card">
+      <h2>Личные данные защищены</h2>
+      <p>Для выдачи ключей необходимо локальное разрешение владельца на 30 минут.</p>
+      <details>
+        <summary>Как разрешить доступ</summary>
+        <p>В каталоге выбранного AInbox выполните helper для своего экземпляра:</p>
+        <pre><code>powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/open-settings.ps1 -Origin '{{ origin }}'</code></pre>
+        <p>
+          Если сервис запущен не из target/debug, укажите helper параметр -ExecutablePath с точным
+          путём к его ainbox.exe. Helper проверит процесс и владельца.
+        </p>
+      </details>
+      <button type="button" class="primary" (click)="refresh()" [disabled]="loading()">
+        Проверить разрешение
+      </button>
+    </section>
+  } @else {
+    @if (key(); as issued) {
+      <section class="card secret-card" aria-labelledby="secret-heading">
+        <h2 id="secret-heading">Сохраните новый ключ</h2>
+        <p>
+          Потребитель №{{ issued.id }}. Секрет показывается только сейчас; AInbox хранит проверочный
+          хеш.
+        </p>
+        <label for="new-consumer-key">Новый ключ</label>
+        <input
+          id="new-consumer-key"
+          [value]="issued.token"
+          readonly
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <p class="muted">
+          Передайте ключ в защищённые настройки приложения, не в чат или URL. После скрытия,
+          перехода или блокировки он исчезнет.
+        </p>
+        <button type="button" (click)="key.set(null)">Я сохранил ключ — скрыть</button>
+      </section>
+    }
+    @if (creationUnknown()) {
+      <section class="banner danger">
+        <h2>Проверьте результат создания</h2>
+        <p>
+          Возможно, ключ уже создан. Если его секрет потерян, отзовите этот ключ. Автоматического
+          повтора создания нет.
+        </p>
+        <button type="button" (click)="refresh()" [disabled]="loading() || busy()">
+          Проверить список ключей
+        </button>
+        <button
+          type="button"
+          (click)="acknowledgeUnknown()"
+          [disabled]="!unknownReviewed() || disabled()"
+        >
+          Я проверил список — разрешить новое создание
+        </button>
+      </section>
+    }
+    <section class="card" id="access-editor" aria-labelledby="editor-heading">
+      <h2 id="editor-heading">
+        {{
+          editing() === null
+            ? 'Создать ключ потребителя'
+            : 'Изменить права потребителя №' + editing()
+        }}
+      </h2>
+      <form (submit)="$event.preventDefault(); save()">
+        <fieldset
+          [disabled]="disabled() || key() !== null || (creationUnknown() && editing() === null)"
+        >
+          <label for="consumer-name">Название приложения</label>
+          <input
+            #nameInput
+            id="consumer-name"
+            [value]="name()"
+            (input)="name.set(nameInput.value)"
+            maxlength="120"
+            [readOnly]="editing() !== null"
+            required
+            autocomplete="off"
+          />
+          <h3>Разрешённые inbox</h3>
+          <p class="muted">
+            Чтение охватывает все источники и историю выбранного inbox. Имена источников не
+            подтверждают их доверенность; проверяйте ID.
+          </p>
+          @for (choice of choices(); track choice.inbox) {
+            <div class="grant-choice">
+              <label
+                ><input
+                  #read
+                  type="checkbox"
+                  [checked]="selected(choice.inbox)"
+                  (change)="select(choice.inbox, read.checked)"
+                  [attr.aria-label]="'Читать inbox ' + choice.inbox"
+                />
+                Читать этот inbox</label
+              >
+              <code class="inbox-id">{{ choice.inbox }}</code>
+              <ul>
+                @for (source of choice.sources; track source.id) {
+                  <li>{{ source.name }} · источник №{{ source.id }}</li>
+                } @empty {
+                  <li>Источник больше не найден; право не удаляется молча.</li>
+                }
+              </ul>
+              <label
+                ><input
+                  #mark
+                  type="checkbox"
+                  [checked]="canMarkRead(choice.inbox)"
+                  [disabled]="!selected(choice.inbox)"
+                  (change)="markRead(choice.inbox, mark.checked)"
+                  [attr.aria-label]="'Отмечать прочитанным inbox ' + choice.inbox"
+                />
+                Разрешить общую отметку прочтения</label
+              >
+            </div>
+          } @empty {
+            <p>Нет доступных inbox. Сначала зарегистрируйте источник через общий API.</p>
+          }
+          <p class="muted">
+            Новые inbox не добавляются автоматически. Пустой набор прав у существующего ключа
+            прекращает чтение.
+          </p>
+          <button
+            type="submit"
+            class="primary"
+            [disabled]="editing() === null && (!name().trim() || !grants().length)"
+          >
+            {{ busy() ? 'Сохраняем…' : editing() === null ? 'Создать ключ' : 'Сохранить права' }}
+          </button>
+          @if (editing() !== null) {
+            <button type="button" (click)="cancelEdit()">Отменить редактирование</button>
+          }
+        </fieldset>
+      </form>
+    </section>
+    <section aria-labelledby="clients-heading">
+      <div class="list-heading">
+        <h2 id="clients-heading">Выданные доступы</h2>
+        <button type="button" (click)="refresh()" [disabled]="loading() || busy()">
+          Обновить список
+        </button>
+      </div>
+      @if (loading()) {
+        <p role="status">Проверяем доступы…</p>
+      }
+      @if (available()) {
+        @for (client of clients(); track client.id) {
+          <article class="card client" [attr.data-client-id]="client.id">
+            <div class="list-heading">
+              <h3>{{ client.name }}</h3>
+              <span class="badge">{{
+                client.revokedAtMillis === null ? 'Действует' : 'Отозван'
+              }}</span>
+            </div>
+            <p class="muted">
+              Потребитель №{{ client.id }} · создан
+              {{ client.createdAtMillis | date: 'dd.MM.yyyy, HH:mm' }}
+            </p>
+            <ul>
+              @for (grant of client.grants; track grant.inbox) {
+                <li>
+                  <code>{{ grant.inbox }}</code> · чтение{{
+                    grant.canMarkRead ? ' и общая отметка прочтения' : ' без отметки прочтения'
+                  }}
+                </li>
+              } @empty {
+                <li>Нет доступа ни к одному inbox.</li>
+              }
+            </ul>
+            @if (client.revokedAtMillis !== null) {
+              <p>
+                Отозван {{ client.revokedAtMillis | date: 'dd.MM.yyyy, HH:mm' }}. Прежние права
+                больше не действуют.
+              </p>
+            } @else {
+              <button
+                type="button"
+                (click)="edit(client)"
+                [disabled]="disabled() || key() !== null"
+              >
+                Изменить права
+              </button>
+              @if (confirmingRevoke() === client.id) {
+                <p>
+                  Отозвать доступ приложения «{{ client.name }}»? Его текущий ключ перестанет
+                  работать, история сохранится.
+                </p>
+                <button type="button" (click)="revoke(client.id)" [disabled]="disabled()">
+                  Подтвердить отзыв
+                </button>
+                <button type="button" (click)="confirmingRevoke.set(null)" [disabled]="disabled()">
+                  Не отзывать
+                </button>
+              } @else {
+                <button
+                  type="button"
+                  (click)="confirmingRevoke.set(client.id)"
+                  [disabled]="disabled()"
+                >
+                  Отозвать доступ
+                </button>
+              }
+            }
+          </article>
+        } @empty {
+          <p class="card">Ключи потребителей ещё не выдавались.</p>
+        }
+      }
+    </section>
+  }
+  <footer class="muted">
+    Административная сессия и consumer-ключ — разные полномочия. Этот экран не подтверждает доставку
+    или прочтение обращений.
+  </footer>
+</main>

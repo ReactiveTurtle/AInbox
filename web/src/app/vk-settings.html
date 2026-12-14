@@ -1,0 +1,144 @@
+<section class="card vk-settings" aria-labelledby="vk-settings-heading">
+  <div class="heading">
+    <div>
+      <p class="eyebrow">Канал сообщества</p>
+      <h2 id="vk-settings-heading">Настройки VK</h2>
+    </div>
+    <button type="button" (click)="refresh()" [disabled]="busy()">Обновить статус VK</button>
+  </div>
+  <p class="banner subtle">
+    Сейчас доступны подключение, привязка и тест. Автодоставка обращений и ответы через VK ещё не
+    включены. Рабочий канал TodoGraph автоматически не переключается.
+  </p>
+  @if (error()) {
+    <p class="banner danger" role="alert">{{ error() }}</p>
+  }
+  @if (notice()) {
+    <p class="notice" role="status">{{ notice() }}</p>
+  }
+  @if (settings()?.group; as group) {
+    <p>
+      Сообщество: <strong>{{ group.name }}</strong> · ID {{ group.id }}
+    </p>
+  } @else {
+    <p>Сообщество VK ещё не подключено.</p>
+  }
+  <form (submit)="$event.preventDefault(); save(groupId, communityToken)">
+    <div class="fields">
+      <label
+        >ID сообщества VK<input
+          #groupId
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9]+"
+          maxlength="10"
+          [value]="settings()?.group?.id ?? ''"
+          [disabled]="busy()"
+          required
+      /></label>
+      <label
+        >{{
+          settings()?.group
+            ? 'Новый ключ сообщества (сбросит привязку)'
+            : 'Ключ доступа сообщества VK'
+        }}<input
+          #communityToken
+          type="password"
+          autocomplete="off"
+          spellcheck="false"
+          maxlength="512"
+          [disabled]="busy()"
+          required
+      /></label>
+    </div>
+    <button type="submit" [disabled]="busy()">Проверить и сохранить VK</button>
+    <p class="muted">
+      Нужен ключ сообщества с правом messages, включённые сообщения сообщества, Bots Long Poll 5.199
+      и событие message_new. Ключ не возвращается в API и не сохраняется в браузерном хранилище.
+    </p>
+  </form>
+  @if (settings()?.group; as group) {
+    <div class="heading">
+      <h3>Личный получатель</h3>
+      <button type="button" (click)="disconnect()" [disabled]="busy()">
+        Удалить подключение VK
+      </button>
+    </div>
+    @if (settings()?.recipient; as recipient) {
+      <p class="notice">
+        Подтверждён пользователь {{ recipient.userId }} · peer ID {{ recipient.peerId }}.
+      </p>
+      <button type="button" (click)="test()" [disabled]="busy()">
+        Отправить тестовое сообщение VK
+      </button>
+      @if (uncertainTest()) {
+        <p class="banner danger">
+          Результат отправки не подтверждён. Проверьте чат VK: новый тест может создать второе
+          сообщение. Автоматического повтора нет.
+        </p>
+      }
+    } @else {
+      <p>Получатель не подтверждён. Отправка сообщений запрещена.</p>
+    }
+    <details [open]="!settings()?.recipient">
+      <summary>
+        {{ settings()?.recipient ? 'Перепривязать получателя VK' : 'Привязать личный диалог VK' }}
+      </summary>
+      <p class="warning">
+        Для первого подключения используйте отдельное сообщество. До переключения каналов не
+        привязывайте действующее сообщество TodoGraph: его старые кнопки и адреса ответов ещё не
+        перенесены. Проверка кода читает входящие события VK.
+      </p>
+      <label class="checkbox"
+        ><input
+          #exclusive
+          type="checkbox"
+          [checked]="ownership()"
+          (change)="ownership.set(exclusive.checked)"
+          [disabled]="busy()"
+        />
+        Другие polling-потребители сообщества остановлены; разрешаю AInbox получать события для
+        привязки.</label
+      >
+      <p class="muted">
+        Новый код отменит прежнюю привязку и код. Действует 5 минут и показывается один раз; после
+        перезагрузки страницы неполученный код нужно выпустить заново.
+      </p>
+      <button type="button" (click)="begin()" [disabled]="busy() || !ownership()">
+        Получить код привязки VK
+      </button>
+      @if (settings()?.pairing; as pairing) {
+        <p>Код действителен до {{ pairing.expiresAt | date: 'HH:mm:ss' }}.</p>
+        @if (command()) {
+          <p>
+            Отправьте команду вручную в личный диалог
+            <a [href]="'https://vk.me/club' + group.id" target="_blank" rel="noopener noreferrer"
+              >сообщества VK ↗</a
+            >:
+          </p>
+          <pre data-testid="vk-pairing-command"><code>{{ command() }}</code></pre>
+        }
+        @if (pairing.candidate; as candidate) {
+          <div class="candidate">
+            <p>
+              <strong>Кандидат:</strong> пользователь {{ candidate.userId }} · peer ID
+              {{ candidate.peerId }}.
+            </p>
+            <button type="button" (click)="confirm()" [disabled]="busy()">
+              Подтвердить получателя VK
+            </button>
+          </div>
+        } @else {
+          <button type="button" (click)="poll()" [disabled]="busy()">Проверить код в VK</button>
+          <p class="muted">
+            Ожидание до 10 секунд. Подходят только новые прямые сообщения в личном диалоге — не
+            пересылка, группа или ответ на старое сообщение.
+          </p>
+        }
+      }
+    </details>
+  }
+  @if (busy()) {
+    <p role="status">Выполняем запрос VK…</p>
+  }
+</section>

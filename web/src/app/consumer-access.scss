@@ -1,0 +1,89 @@
+:host {
+  display: block;
+}
+.owner-shell {
+  max-width: 76rem;
+  margin: auto;
+  padding: 2rem clamp(1rem, 4vw, 3rem);
+}
+header,
+.list-heading,
+nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+header {
+  margin-bottom: 1rem;
+}
+nav {
+  justify-content: start;
+  margin: 1rem 0 2rem;
+}
+section,
+article,
+footer {
+  margin-top: 1.5rem;
+}
+.card {
+  padding: 1.5rem;
+}
+.secret-card {
+  border: 2px solid #51856d;
+  background: #f0faf5;
+}
+fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+label {
+  display: block;
+}
+input:not([type='checkbox']) {
+  display: block;
+  width: 100%;
+  max-width: 40rem;
+  margin: 0.5rem 0 1rem;
+  padding: 0.7rem;
+  border: 1px solid #b1c4bc;
+  border-radius: 0.4rem;
+  font: inherit;
+}
+#new-consumer-key {
+  max-width: 100%;
+  font-family: monospace;
+}
+.grant-choice {
+  padding: 1rem;
+  margin: 0.8rem 0;
+  border: 1px solid #cfddd6;
+  border-radius: 0.5rem;
+}
+.inbox-id {
+  display: block;
+  margin-top: 0.5rem;
+}
+code,
+pre,
+li,
+p,
+h3 {
+  overflow-wrap: anywhere;
+}
+pre {
+  white-space: pre-wrap;
+}
+ul {
+  padding-left: 1.4rem;
+}
+button {
+  margin: 0.3rem 0.6rem 0.3rem 0;
+}
+footer {
+  border-top: 1px solid #cfddd6;
+  padding-top: 1rem;
+}

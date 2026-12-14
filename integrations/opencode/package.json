@@ -1,0 +1,15 @@
+{
+  "name": "@ainbox/opencode-integration",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.mjs" },
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test",
+    "verify:keyring": "node scripts/verify-keyring.mjs"
+  },
+  "dependencies": {
+    "@napi-rs/keyring": "2.1.2"
+  }
+}

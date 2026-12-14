@@ -1,0 +1,65 @@
+@use '../typography' as t;
+:host {
+  display: block;
+  margin-top: 1.5rem;
+}
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.heading:first-child {
+  margin-bottom: 1.25rem;
+}
+h3 {
+  color: #173a40;
+  font-size: t.$text-lead;
+  margin: 1.5rem 0 1rem;
+}
+.fields {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(0, 2fr);
+  gap: 1rem;
+  margin: 1rem 0;
+}
+.fields label {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  font-size: t.$text-small;
+}
+input:not([type='checkbox']) {
+  padding: 0.7rem;
+  border: 1px solid #94aaa5;
+  border-radius: 0.5rem;
+  min-width: 0;
+  width: 100%;
+}
+.notice,
+.warning,
+.candidate {
+  border-radius: 0.65rem;
+  padding: 1rem;
+  margin: 1rem 0;
+}
+.notice {
+  background: #edf8f1;
+  color: #236042;
+}
+.warning {
+  background: #fff8e8;
+  color: #72541f;
+}
+.candidate {
+  border: 1px solid #b8d0ca;
+}
+details {
+  margin-top: 1.5rem;
+}
+@media (max-width: 45rem) {
+  .fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

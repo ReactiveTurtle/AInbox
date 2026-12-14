@@ -1,0 +1,178 @@
+@use 'typography' as t;
+
+html {
+  font-size: 100%;
+  color-scheme: light;
+  scroll-behavior: smooth;
+}
+body {
+  margin: 0;
+  background: #f4f7f6;
+  color: #304c54;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  font-size: t.$text-body;
+  line-height: t.$leading-body;
+}
+* {
+  box-sizing: border-box;
+}
+a,
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+:focus-visible {
+  outline: 3px solid #327eaa;
+  outline-offset: 3px;
+}
+
+// Shared visual primitives for the workspace and connection settings.
+h1,
+h2 {
+  color: #173a40;
+  margin: 0;
+  line-height: t.$leading-heading;
+  overflow-wrap: anywhere;
+}
+h1 {
+  font-size: t.$text-page;
+}
+h2 {
+  font-size: t.$text-section;
+}
+p {
+  margin: 0.75rem 0;
+}
+a {
+  color: #205f70;
+}
+.eyebrow {
+  color: #5c7278;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: t.$text-caption;
+  font-weight: 700;
+  margin: 0 0 0.5rem;
+}
+.muted {
+  color: #526c73;
+  font-size: t.$text-small;
+}
+.card {
+  border: 1px solid #dbe5e2;
+  border-radius: 1rem;
+  padding: 1.5rem;
+  background: #fff;
+  min-width: 0;
+}
+button {
+  padding: 0.7rem 1rem;
+  border-radius: 0.55rem;
+  border: 1px solid #b4cbc3;
+  background: #f5f9f7;
+  color: #224f45;
+  font: inherit;
+  font-size: t.$text-small;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: normal;
+}
+button:hover {
+  background: #e5f0ea;
+}
+button.primary {
+  background: #245e4e;
+  color: white;
+  border-color: #245e4e;
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: #526c73;
+  font-size: t.$text-small;
+}
+.status-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+.status.ready {
+  color: #22694e;
+}
+.status.unavailable {
+  color: #a23b31;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 2rem;
+  padding: 0.3rem 0.65rem;
+  background: #edf2ef;
+  color: #47685d;
+  font-size: t.$text-small;
+}
+.badge.attention {
+  background: #fff0cf;
+  color: #785414;
+}
+.banner {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 1rem 1.25rem;
+  border-radius: 0.75rem;
+  margin: 0 0 1.25rem;
+}
+.danger {
+  background: #fff0ed;
+  color: #8b352d;
+  border: 1px solid #eecbc3;
+}
+.subtle {
+  background: #eaf1ee;
+  color: #3f6259;
+  font-size: t.$text-small;
+}
+.checkbox {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  font-size: t.$text-small;
+}
+input[type='checkbox'] {
+  width: 1.1rem;
+  height: 1.1rem;
+  flex-shrink: 0;
+  accent-color: #245e4e;
+}
+input,
+textarea,
+select {
+  font: inherit;
+  font-size: t.$text-body;
+}
+details {
+  border-top: 1px solid #e6ede8;
+  padding-top: 0.75rem;
+}
+summary {
+  color: #2c6653;
+  cursor: pointer;
+  width: fit-content;
+  font-weight: 600;
+  font-size: t.$text-small;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: t.$text-small;
+  padding: 1rem;
+  background: #f2f6f3;
+  border-radius: 0.5rem;
+}
