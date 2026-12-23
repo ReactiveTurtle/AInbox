@@ -1,4 +1,5 @@
 //! Explicit read-only diagnostics: no getUpdates, messages, callbacks or native actions.
+#![cfg(feature = "legacy-postgres")]
 use std::{str::FromStr, time::Instant};
 
 use ainbox::{

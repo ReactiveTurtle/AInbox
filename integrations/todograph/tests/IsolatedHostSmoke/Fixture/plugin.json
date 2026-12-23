@@ -1,0 +1,9 @@
+{
+  "id": "ainbox-consumer-smoke-fixture",
+  "name": "AInbox consumer smoke fixture (not for installation)",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "runtimeMode": "isolated-v1",
+  "assembly": "PluginFixture.dll",
+  "contributions": []
+}

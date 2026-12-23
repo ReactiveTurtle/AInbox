@@ -31,8 +31,8 @@ const { chromium } = require(process.argv[2]);
     await page.getByRole('status').filter({ hasText: 'Сервис на связи' }).waitFor();
     assert.equal(await page.locator('input[type=password]').count(), 0);
     await page.getByRole('heading', { name: 'Личные данные защищены', exact: true }).waitFor();
-    await page.getByRole('link', { name: 'Подключения', exact: true }).click();
-    await page.getByRole('heading', { name: 'Подключения', exact: true }).waitFor();
+    await page.getByRole('link', { name: /^(Подключения|Каналы связи)$/, exact: true }).click();
+    await page.getByRole('heading', { name: /^(Подключения|Каналы связи)$/, exact: true }).waitFor();
     await page.getByText('AInbox отвечает, PostgreSQL доступен.', { exact: true }).waitFor();
     const layout = await page.evaluate(() => ({ width: innerWidth,
       overflow: document.documentElement.scrollWidth > innerWidth + 1,
@@ -63,7 +63,7 @@ const { chromium } = require(process.argv[2]);
     await page.getByRole('link', { name: /Документация API/ }).click();
     await page.getByRole('heading', { name: 'AInbox API', exact: false }).waitFor();
     await page.goBack();
-    await page.getByRole('heading', { name: 'Подключения', exact: true }).waitFor();
+    await page.getByRole('heading', { name: /^(Подключения|Каналы связи)$/, exact: true }).waitFor();
     await page.getByRole('status').filter({ hasText: 'Сервис на связи' }).waitFor();
     assert.deepEqual(external, []);
     assert.deepEqual(writes, []);

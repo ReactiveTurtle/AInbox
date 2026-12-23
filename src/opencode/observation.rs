@@ -87,7 +87,9 @@ impl OpenCodeClient {
             .time
             .busy
             .is_some_and(|busy| before.time.idle.is_none_or(|idle| busy > idle));
-        let completion = if managed || busy {
+        // Legacy completion collection is root-only. Pending forms/permissions
+        // use their independent reader and must remain available for children.
+        let completion = if managed || busy || before.parent_id.is_some() {
             None
         } else {
             self.current_completion(session_id).await?

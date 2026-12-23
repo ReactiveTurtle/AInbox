@@ -5,7 +5,9 @@ use ainbox::{
 };
 use reqwest::{Client, Method};
 use serde_json::{Value, json};
-use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
+#[allow(dead_code)]
+#[path = "support/sqlite_fixture.rs"]
+mod native;
 use std::path::{Path, PathBuf};
 
 fn file() -> PathBuf {
@@ -547,34 +549,30 @@ async fn file_backed_http_preserves_auth_addressing_lifecycles_and_history_after
         400
     );
 
-    let mut probe = SqliteConnectOptions::new()
-        .filename(&path)
-        .read_only(true)
-        .disable_statement_logging()
-        .connect()
-        .await
-        .unwrap();
+    let probe = native::open(&path, true).await;
     assert_eq!(
-        sqlx::query_scalar::<_, Vec<u8>>("SELECT key_hash FROM consumers WHERE id=?1")
-            .bind(owner_id)
-            .fetch_one(&mut probe)
-            .await
-            .unwrap(),
+        native::scalar::<Vec<u8>>(
+            &probe,
+            "SELECT key_hash FROM consumers WHERE id=?1",
+            vec![owner_id.into()]
+        )
+        .await
+        .unwrap(),
         token_hash(&key)
     );
-    let outbox: i64 = sqlx::query_scalar("SELECT count(*) FROM notification_outbox")
-        .fetch_one(&mut probe)
+    let outbox: i64 = native::scalar(&probe, "SELECT count(*) FROM notification_outbox", vec![])
         .await
         .unwrap();
     assert_eq!(outbox, 6);
-    let cleanup: i64 = sqlx::query_scalar(
+    let cleanup: i64 = native::scalar(
+        &probe,
         "SELECT count(*) FROM telegram_cleanup_requests WHERE reason='answered'",
+        vec![],
     )
-    .fetch_one(&mut probe)
     .await
     .unwrap();
     assert_eq!(cleanup, 1); // Text answer, not ordinary read or choice.
-    sqlx::Connection::close(probe).await.unwrap();
+    probe.close().await.unwrap();
     db.revoke_consumer(reader_id).await.unwrap();
     assert_eq!(
         call(&client, &base, &reader, Method::GET, "/v1/inbox", None)
@@ -744,38 +742,30 @@ async fn independent_file_handles_serialize_repeated_publication_and_conflicting
         call(&client, &b, &key, Method::POST, &reply_path, Some(&answer))
     );
     assert_eq!((read.0, reply.0), (200, 200));
-    let mut probe = SqliteConnectOptions::new()
-        .filename(&path)
-        .read_only(true)
-        .disable_statement_logging()
-        .connect()
-        .await
-        .unwrap();
+    let probe = native::open(&path, true).await;
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notifications")
-            .fetch_one(&mut probe)
+        native::scalar::<i64>(&probe, "SELECT count(*) FROM notifications", vec![])
             .await
             .unwrap(),
         4
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notification_outbox")
-            .fetch_one(&mut probe)
+        native::scalar::<i64>(&probe, "SELECT count(*) FROM notification_outbox", vec![])
             .await
             .unwrap(),
         4
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            "SELECT reason FROM telegram_cleanup_requests WHERE notification_id=?1"
+        native::scalar::<String>(
+            &probe,
+            "SELECT reason FROM telegram_cleanup_requests WHERE notification_id=?1",
+            vec![id.into()],
         )
-        .bind(id)
-        .fetch_one(&mut probe)
         .await
         .unwrap(),
         "answered"
     );
-    sqlx::Connection::close(probe).await.unwrap();
+    probe.close().await.unwrap();
     server_a.abort();
     server_b.abort();
     let _ = server_a.await;

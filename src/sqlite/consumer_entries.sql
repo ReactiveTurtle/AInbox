@@ -1,8 +1,12 @@
 -- Shared fixed read projection for a page or one exact item. Values are bound, never interpolated.
 SELECT n.id, n.title, n.message, n.session_id, n.completion_message_id,
        n.created_at_millis, n.read_at_millis,
-       p.id AS source_id, p.name AS source_name, i.source_ref,
-       g.can_mark_read,
+       p.id AS source_id, p.name AS source_name, i.source_ref, i.question, i.completion, i.session_title,
+       g.can_mark_read, g.can_create_task, g.can_answer_questions,
+       (p.revoked_at_millis IS NULL
+        AND EXISTS(SELECT 1 FROM producer_action_connections ac WHERE ac.publisher_id=p.id AND ac.disabled_at_millis IS NULL)
+        AND NOT EXISTS(SELECT 1 FROM consumer_actions ca WHERE ca.notification_id=n.id
+                       AND ca.state IN('pending','dispatching','accepted','unknown'))) AS action_ready,
        (n.superseded_at_millis IS NULL
         AND (cr.status IS NULL OR cr.status NOT IN ('applied','rejected','cancelled'))
         AND (tr.status IS NULL OR tr.status NOT IN ('applied','rejected','cancelled'))) AS active

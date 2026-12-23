@@ -1,4 +1,5 @@
 //! Dedicated ainbox_test only. Local HTTP API; no worker, native API or real Telegram.
+#![cfg(feature = "legacy-postgres")]
 use ainbox::{
     inbox::InboxPage,
     postgres::PostgresInbox,

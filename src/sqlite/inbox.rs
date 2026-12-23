@@ -11,7 +11,7 @@ use crate::{
     service::{InboxRepository, ServiceError, admin::now, generate_token, token_hash},
     text_requests::{PublishedText, TextReplyDraft, TextRequest, TextRequestPage, TextResolution},
 };
-use sqlx::{Row, Sqlite, Transaction, sqlite::SqliteRow};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 impl SqliteInbox {
     pub async fn create_consumer(
@@ -27,25 +27,28 @@ impl SqliteInbox {
             ));
         }
         let token = generate_token()?;
-        let row = sqlx::query("INSERT INTO consumers(name,inbox,key_hash,can_read,can_publish) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(inbox,name) DO NOTHING RETURNING id")
-            .bind(name).bind(inbox).bind(token_hash(&token)).bind(can_read).bind(can_publish)
-            .fetch_optional(&self.pool).await.map_err(unavailable)?.ok_or(ServiceError::Conflict)?;
-        Ok((row.try_get("id").map_err(unavailable)?, token))
+        let name = name.to_owned();
+        let inbox = inbox.to_owned();
+        self.call(move |connection| {
+            let id = connection.query_row("INSERT INTO consumers(name,inbox,key_hash,can_read,can_publish) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(inbox,name) DO NOTHING RETURNING id",
+                params![name, inbox, token_hash(&token), can_read, can_publish], |row| row.get(0))
+                .optional().map_err(unavailable)?.ok_or(ServiceError::Conflict)?;
+            Ok((id, token))
+        }).await
     }
 
     pub async fn revoke_consumer(&self, id: i64) -> Result<(), ServiceError> {
-        let result = sqlx::query(
+        self.call(move |connection| {
+            let changed = connection.execute(
             "UPDATE consumers SET revoked_at_millis=COALESCE(revoked_at_millis,?2) WHERE id=?1",
-        )
-        .bind(id)
-        .bind(now())
-        .execute(&self.pool)
+            params![id, now()],
+        ).map_err(unavailable)?;
+            if changed == 0 {
+                return Err(ServiceError::NotFound);
+            }
+            Ok(())
+        })
         .await
-        .map_err(unavailable)?;
-        if result.rows_affected() == 0 {
-            return Err(ServiceError::NotFound);
-        }
-        Ok(())
     }
 }
 
@@ -144,27 +147,25 @@ impl InboxRepository for SqliteInbox {
     }
 
     async fn health(&self) -> Result<(), ServiceError> {
-        sqlx::query("SELECT 1")
-            .execute(&self.pool)
-            .await
-            .map_err(unavailable)?;
-        Ok(())
+        self.call(|connection| {
+            connection
+                .query_row("SELECT 1", [], |_| Ok(()))
+                .map_err(unavailable)
+        })
+        .await
     }
 
     async fn consumer(&self, hash: &[u8]) -> Result<Option<Consumer>, ServiceError> {
-        let row = sqlx::query("SELECT id,name,inbox,can_read,can_publish FROM consumers WHERE key_hash=?1 AND revoked_at_millis IS NULL")
-            .bind(hash).fetch_optional(&self.pool).await.map_err(unavailable)?;
-        row.map(|row| {
+        let hash = hash.to_vec();
+        self.call(move |connection| connection.query_row("SELECT id,name,inbox,can_read,can_publish FROM consumers WHERE key_hash=?1 AND revoked_at_millis IS NULL", [hash], |row| {
             Ok(Consumer {
-                id: row.try_get("id")?,
-                name: row.try_get("name")?,
-                inbox: row.try_get("inbox")?,
-                can_read: row.try_get("can_read")?,
-                can_publish: row.try_get("can_publish")?,
+                id: row.get("id")?,
+                name: row.get("name")?,
+                inbox: row.get("inbox")?,
+                can_read: row.get("can_read")?,
+                can_publish: row.get("can_publish")?,
             })
-        })
-        .transpose()
-        .map_err(unavailable)
+        }).optional().map_err(unavailable)).await
     }
 
     async fn publish(
@@ -172,20 +173,17 @@ impl InboxRepository for SqliteInbox {
         consumer: &Consumer,
         draft: NotificationDraft,
     ) -> Result<PublishedNotification, ServiceError> {
-        // Reserve the writer before any read: no deferred read-to-write upgrade races.
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(unavailable)?;
-        let published = admit_notification(&mut tx, consumer, &draft).await?;
-        let addressed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM choice_requests WHERE notification_id=?1 UNION ALL SELECT 1 FROM text_requests WHERE notification_id=?1)")
-            .bind(published.entry.id).fetch_one(&mut *tx).await.map_err(unavailable)?;
+        let consumer = consumer.clone();
+        self.call(move |connection| {
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(unavailable)?;
+        let published = admit_notification(&tx, &consumer, &draft)?;
+        let addressed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM choice_requests WHERE notification_id=?1 UNION ALL SELECT 1 FROM text_requests WHERE notification_id=?1)", [published.entry.id], |row| row.get(0)).map_err(unavailable)?;
         if addressed {
             return Err(ServiceError::Conflict);
         }
-        tx.commit().await.map_err(unavailable)?;
+        tx.commit().map_err(unavailable)?;
         Ok(published)
+        }).await
     }
 
     async fn list(
@@ -195,80 +193,65 @@ impl InboxRepository for SqliteInbox {
         limit: i64,
         include_inactive: bool,
     ) -> Result<InboxPage, ServiceError> {
-        let rows = sqlx::query("SELECT n.*,p.name AS source FROM notifications n JOIN consumers p ON p.id=n.publisher_id WHERE p.inbox=?1 AND n.id>?2 AND (?4 OR (n.superseded_at_millis IS NULL AND NOT EXISTS(SELECT 1 FROM text_requests r WHERE r.notification_id=n.id AND r.status IN ('applied','rejected','cancelled')) AND NOT EXISTS(SELECT 1 FROM choice_requests r WHERE r.notification_id=n.id AND r.status IN ('applied','rejected','cancelled')))) ORDER BY n.id LIMIT ?3")
-            .bind(&consumer.inbox).bind(after).bind(limit+1).bind(include_inactive)
-            .fetch_all(&self.pool).await.map_err(unavailable)?;
-        let items = rows
-            .iter()
-            .take(limit as usize)
-            .map(|row| entry(row, row.try_get("source").map_err(unavailable)?))
-            .collect::<Result<Vec<_>, _>>()?;
-        let next_after = if rows.len() > limit as usize {
+        let inbox = consumer.inbox.clone();
+        self.call(move |connection| {
+        let mut statement = connection.prepare("SELECT n.*,p.name AS source FROM notifications n JOIN consumers p ON p.id=n.publisher_id WHERE p.inbox=?1 AND n.id>?2 AND (?4 OR (n.superseded_at_millis IS NULL AND NOT EXISTS(SELECT 1 FROM text_requests r WHERE r.notification_id=n.id AND r.status IN ('applied','rejected','cancelled')) AND NOT EXISTS(SELECT 1 FROM choice_requests r WHERE r.notification_id=n.id AND r.status IN ('applied','rejected','cancelled')))) ORDER BY n.id LIMIT ?3").map_err(unavailable)?;
+        let mut items = statement.query_map(params![inbox, after, limit+1, include_inactive], |row| entry(row, row.get("source")?)).map_err(unavailable)?.collect::<Result<Vec<_>, _>>().map_err(unavailable)?;
+        let next_after = if items.len() > limit as usize {
+            items.truncate(limit as usize);
             items.last().map(|item| item.id)
         } else {
             None
         };
         Ok(InboxPage { items, next_after })
+        }).await
     }
 
     async fn mark_read(&self, consumer: &Consumer, id: i64) -> Result<InboxEntry, ServiceError> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(unavailable)?;
-        let row = sqlx::query("SELECT n.*,p.name AS source FROM notifications n JOIN consumers p ON p.id=n.publisher_id WHERE n.id=?1 AND p.inbox=?2")
-            .bind(id).bind(&consumer.inbox).fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or(ServiceError::NotFound)?;
-        let mut result = entry(&row, row.try_get("source").map_err(unavailable)?)?;
+        let inbox = consumer.inbox.clone();
+        self.call(move |connection| {
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(unavailable)?;
+        let mut result = tx.query_row("SELECT n.*,p.name AS source FROM notifications n JOIN consumers p ON p.id=n.publisher_id WHERE n.id=?1 AND p.inbox=?2", params![id, inbox], |row| entry(row, row.get("source")?)).optional().map_err(unavailable)?.ok_or(ServiceError::NotFound)?;
         if result.read_at_millis.is_none() {
             let read_at = now();
-            sqlx::query("UPDATE notifications SET read_at_millis=?2 WHERE id=?1")
-                .bind(id)
-                .bind(read_at)
-                .execute(&mut *tx)
-                .await
-                .map_err(unavailable)?;
-            enqueue_cleanup(&mut tx, id, false).await?;
+            tx.execute("UPDATE notifications SET read_at_millis=?2 WHERE id=?1", params![id, read_at]).map_err(unavailable)?;
+            enqueue_cleanup(&tx, id, false)?;
             result.read_at_millis = Some(read_at);
         }
-        tx.commit().await.map_err(unavailable)?;
+        tx.commit().map_err(unavailable)?;
         Ok(result)
+        }).await
     }
 }
 
-pub(super) async fn admit_notification(
-    tx: &mut Transaction<'_, Sqlite>,
+pub(super) fn admit_notification(
+    tx: &Connection,
     consumer: &Consumer,
     draft: &NotificationDraft,
 ) -> Result<PublishedNotification, ServiceError> {
     // Lifecycle-owned IDs (including notification-less tombstones) cannot be reopened
     // or converted to a legacy notice/choice/text request through another endpoint.
-    let managed: bool = sqlx::query_scalar(
+    let managed: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM integration_items WHERE publisher_id=?1 AND external_id=?2)",
-    )
-    .bind(consumer.id)
-    .bind(&draft.external_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(unavailable)?;
+        params![consumer.id, draft.external_id], |row| row.get(0),
+    ).map_err(unavailable)?;
     if managed {
         return Err(ServiceError::Conflict);
     }
     // Caller owns BEGIN IMMEDIATE. IDs follow commit order, not a late deferred writer.
-    let inserted = sqlx::query("INSERT INTO notifications(publisher_id,external_id,title,message,session_id,created_at_millis) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(publisher_id,external_id) DO NOTHING RETURNING *")
-        .bind(consumer.id).bind(&draft.external_id).bind(&draft.title).bind(&draft.message).bind(&draft.session_id).bind(now())
-        .fetch_optional(&mut **tx).await.map_err(unavailable)?;
+    let inserted = tx.query_row("INSERT INTO notifications(publisher_id,external_id,title,message,session_id,created_at_millis) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(publisher_id,external_id) DO NOTHING RETURNING *",
+        params![consumer.id, draft.external_id, draft.title, draft.message, draft.session_id, now()], |row| entry(row, consumer.name.clone())).optional().map_err(unavailable)?;
     let created = inserted.is_some();
-    let row = match inserted {
-        Some(row) => row,
-        None => sqlx::query("SELECT * FROM notifications WHERE publisher_id=?1 AND external_id=?2")
-            .bind(consumer.id)
-            .bind(&draft.external_id)
-            .fetch_one(&mut **tx)
-            .await
+    let entry = match inserted {
+        Some(entry) => entry,
+        None => tx
+            .query_row(
+                "SELECT * FROM notifications WHERE publisher_id=?1 AND external_id=?2",
+                params![consumer.id, draft.external_id],
+                |row| entry(row, consumer.name.clone()),
+            )
             .map_err(unavailable)?,
     };
-    let entry = entry(&row, consumer.name.clone())?;
     if entry.title != draft.title
         || entry.message != draft.message
         || entry.session_id != draft.session_id
@@ -276,56 +259,50 @@ pub(super) async fn admit_notification(
         return Err(ServiceError::Conflict);
     }
     if created {
-        sqlx::query(
+        tx.execute(
             "INSERT INTO notification_outbox(notification_id,created_at_millis) VALUES(?1,?2)",
+            params![entry.id, entry.created_at_millis],
         )
-        .bind(entry.id)
-        .bind(entry.created_at_millis)
-        .execute(&mut **tx)
-        .await
         .map_err(unavailable)?;
     }
     Ok(PublishedNotification { entry, created })
 }
 
-pub(super) async fn enqueue_cleanup(
-    tx: &mut Transaction<'_, Sqlite>,
+pub(super) fn enqueue_cleanup(
+    tx: &Connection,
     notification: i64,
     answered: bool,
 ) -> Result<(), ServiceError> {
-    sqlx::query("INSERT INTO telegram_cleanup_requests(notification_id,reason) SELECT n.id,?2 FROM notifications n WHERE n.id=?1 AND (n.completion_idle_id IS NOT NULL OR EXISTS(SELECT 1 FROM text_requests r WHERE r.notification_id=n.id)) ON CONFLICT(notification_id) DO UPDATE SET reason=CASE WHEN excluded.reason='answered' THEN 'answered' ELSE telegram_cleanup_requests.reason END")
-        .bind(notification).bind(if answered { "answered" } else { "read" }).execute(&mut **tx).await.map_err(unavailable)?;
+    tx.execute("INSERT INTO telegram_cleanup_requests(notification_id,reason) SELECT n.id,?2 FROM notifications n WHERE n.id=?1 AND (n.completion_idle_id IS NOT NULL OR EXISTS(SELECT 1 FROM text_requests r WHERE r.notification_id=n.id)) ON CONFLICT(notification_id) DO UPDATE SET reason=CASE WHEN excluded.reason='answered' THEN 'answered' ELSE telegram_cleanup_requests.reason END",
+        params![notification, if answered { "answered" } else { "read" }]).map_err(unavailable)?;
     Ok(())
 }
 
-fn entry(row: &SqliteRow, source: String) -> Result<InboxEntry, ServiceError> {
-    let map = || -> Result<InboxEntry, sqlx::Error> {
-        Ok(InboxEntry {
-            id: row.try_get("id")?,
-            source,
-            external_id: row.try_get("external_id")?,
-            title: row.try_get("title")?,
-            message: row.try_get("message")?,
-            session_id: row.try_get("session_id")?,
-            created_at_millis: row.try_get("created_at_millis")?,
-            read_at_millis: row.try_get("read_at_millis")?,
-            superseded_at_millis: row.try_get("superseded_at_millis")?,
-            completion: match (
-                row.try_get::<Option<String>, _>("completion_idle_id")?,
-                row.try_get::<Option<String>, _>("completion_message_id")?,
-            ) {
-                (Some(idle_message_id), Some(message_id)) => Some(SessionCompletion {
-                    idle_message_id,
-                    message_id,
-                }),
-                (None, None) => None,
-                _ => {
-                    return Err(sqlx::Error::ColumnNotFound(
-                        "incomplete completion identity".into(),
-                    ));
-                }
-            },
-        })
-    };
-    map().map_err(unavailable)
+fn entry(row: &Row<'_>, source: String) -> rusqlite::Result<InboxEntry> {
+    Ok(InboxEntry {
+        id: row.get("id")?,
+        source,
+        external_id: row.get("external_id")?,
+        title: row.get("title")?,
+        message: row.get("message")?,
+        session_id: row.get("session_id")?,
+        created_at_millis: row.get("created_at_millis")?,
+        read_at_millis: row.get("read_at_millis")?,
+        superseded_at_millis: row.get("superseded_at_millis")?,
+        completion: match (
+            row.get::<_, Option<String>>("completion_idle_id")?,
+            row.get::<_, Option<String>>("completion_message_id")?,
+        ) {
+            (Some(idle_message_id), Some(message_id)) => Some(SessionCompletion {
+                idle_message_id,
+                message_id,
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(rusqlite::Error::InvalidColumnName(
+                    "incomplete completion identity".into(),
+                ));
+            }
+        },
+    })
 }

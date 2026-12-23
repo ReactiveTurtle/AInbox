@@ -23,6 +23,10 @@ let child;
 let exited;
 let fixture;
 let store;
+let callbackStore;
+let ownSession;
+let apiRequest;
+let ownDeleteStatus;
 let root;
 let failure;
 const result = { scope: "real OpenCode loader/keyring with HTTP fixture; no model, Rust or production activation",
@@ -111,8 +115,9 @@ try {
   const providerPort = await freePort();
   const base = `http://127.0.0.1:${apiPort}`;
   const auth = `Basic ${Buffer.from(`opencode:${env.OPENCODE_PASSWORD}`).toString("base64")}`;
-  const request = async (path, method = "GET") => {
-    const response = await fetch(`${base}${path}`, { method, headers: { authorization: auth },
+  const request = apiRequest = async (path, method = "GET", body) => {
+    const response = await fetch(`${base}${path}`, { method, headers: { authorization: auth, ...(body===undefined?{}:{"content-type":"application/json"}) },
+      body:body===undefined?undefined:JSON.stringify(body),
       signal: AbortSignal.timeout(10000), redirect: "error" });
     assert.ok(response.ok, `Private API failed: ${method} ${path} (${response.status})`);
     return response.status === 204 ? undefined : response.json();
@@ -136,6 +141,7 @@ try {
   await start();
   stage = "public-openapi";
   const spec = await request("/openapi.json");
+  ownDeleteStatus=Number(Object.keys(spec.paths["/api/session/{sessionID}"].delete.responses).find(code=>/^2\d\d$/.test(code)));
   assert.ok(spec.paths["/api/plugin"]?.get);
   assert.ok(spec.paths["/api/location/reload"]?.post);
   stage = "private-location";
@@ -174,7 +180,15 @@ try {
       } else if (req.method === "GET" && req.url === "/v1/integrations/current") {
         assert.equal(req.headers.authorization, `Bearer ${token}`);
         reads++;
-        send(200, { id: 1 });
+        send(200, { id: 1, includeChildSessions:false, enabledSinceMillis:null });
+      } else if (req.method === "GET" && req.url === "/v1/producers/current/completion-policy") {
+        assert.equal(req.headers.authorization, `Bearer ${token}`);
+        send(200,{enabled:true,revision:0,enabledSinceMillis:0});
+      } else if (req.method === "PUT" && req.url === "/v1/producers/current/action-connection") {
+        assert.equal(req.headers.authorization, `Bearer ${token}`);
+        let body="";for await(const chunk of req)body+=chunk;
+        const draft=JSON.parse(body);assert.match(draft.routeKey,/^[a-f0-9]{64}$/);assert.match(draft.token,/^[a-f0-9]{64}$/);
+        res.writeHead(204);res.end();
       } else { fixtureFailure = true; send(404, {}); }
     } catch { fixtureFailure = true; res.writeHead(500); res.end(); }
   });
@@ -187,13 +201,16 @@ try {
     store = undefined; // Never remove a preexisting entry, including an improbable reference collision.
     throw new Error("Fixture credential already exists");
   }
+  callbackStore=await openSecretStore(connectionKey,"callback-key");
+  if(await callbackStore.read()!==null){callbackStore=undefined;throw new Error("Fixture callback credential already exists");}
   const options = { enabled: false, coreBaseUrl, profileId, providerPort, sessions: ["ses_fixture_not_created"] };
   const writeConfig = () => writeFile(configPath, JSON.stringify({ ...baseConfig, plugins: [{ package: packageRoot, options }] }));
   const pluginActive = async () => {
     await until(async () => {
       const plugins = await pluginList();
       result.plugins = plugins.filter(plugin => plugin.source.type !== "builtin")
-        .map(plugin => ({ id: plugin.id, status: plugin.state.status, sourceType: plugin.source.type }));
+        .map(plugin => ({ id: plugin.id, status: plugin.state.status, sourceType: plugin.source.type,
+          initialization:/AInbox initialization failed \(([a-zA-Z0-9_:]+)\)/.exec(plugin.state.error??"")?.[1] }));
       assert.ok(plugins.every(plugin => plugin.source.type === "builtin" ||
         (plugin.id === "ainbox" && plugin.source.type === "local" &&
           resolve(plugin.source.path) === resolve(packageRoot))));
@@ -218,6 +235,13 @@ try {
   const denied = await fetch(`http://127.0.0.1:${providerPort}/`, { signal: AbortSignal.timeout(5000) });
   assert.equal(denied.status, 401);
   checks.push("enabled real plugin registers fixture; native keyring write independently read by Node; callback listener rejects anonymous request");
+
+  stage="actual-watch-session";
+  ownSession=(await request("/api/session","POST",{title:"AInbox owned loader watch verification",location:{directory:project}})).data.id;
+  const watch=(await request("/api/rpc/ainbox.watch/getWatch","POST",{input:{sessionID:ownSession}})).output;
+  assert.equal(watch.sessionID,ownSession);assert.equal(watch.mode,"inherit");assert.equal(watch.enabled,true);
+  result.watch={mode:watch.mode,enabled:watch.enabled};
+  checks.push("real source getWatch for own native empty session confirms inherited global ON without model calls");
 
   stage = "reload-reuse";
   const previous = reads;
@@ -251,13 +275,14 @@ try {
   result.failureKind = error.code ?? error.name;
   failure = `Verification failed at ${stage}; raw native/server diagnostics redacted`;
 } finally {
+  if(ownSession&&apiRequest){try{await apiRequest(`/api/session/${ownSession}`,"DELETE");result.ownSessionRemoved=true;}catch{failure??="Own session cleanup failed";}}
   let stopped = false;
   try { await stop(); stopped = true; } catch { failure ??= "Owned private server cleanup failed"; }
   try { await close(fixture); } catch { failure ??= "HTTP fixture cleanup failed"; }
-  if (store) {
+  for(const ownedStore of [store,callbackStore].filter(Boolean)) {
     try {
-      await store.remove();
-      assert.equal(await store.read(), null);
+      if(await ownedStore.read()!==null)await ownedStore.remove();
+      assert.equal(await ownedStore.read(), null);
       checks.push("own temporary credential removed and absence checked");
     } catch { failure ??= "Temporary OS credential cleanup failed"; }
   }

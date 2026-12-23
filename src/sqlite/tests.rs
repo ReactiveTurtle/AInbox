@@ -1,7 +1,11 @@
 use super::*;
-use std::{path::PathBuf, process::Command};
+use rusqlite::{TransactionBehavior, params};
+use std::{path::PathBuf, process::Command, time::Duration};
+#[allow(dead_code)]
+#[path = "../../tests/support/sqlite_fixture.rs"]
+mod native;
 
-fn fixture_file(label: &str) -> PathBuf {
+pub(super) fn fixture_file(label: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("artifacts/sqlite-files")
         .join(crate::service::generate_token().unwrap());
@@ -9,23 +13,27 @@ fn fixture_file(label: &str) -> PathBuf {
     folder.join(format!("{label} — локальная база.sqlite3"))
 }
 
-async fn publisher(pool: &SqlitePool) -> i64 {
-    sqlx::query_scalar("INSERT INTO consumers(name,inbox,key_hash,can_read,can_publish) VALUES('fixture','personal',?1,1,1) RETURNING id")
-        .bind(crate::service::token_hash("not-a-real-consumer-key"))
-        .fetch_one(pool).await.unwrap()
+pub(super) async fn publisher(connection: &Connection) -> i64 {
+    native::scalar(connection, "INSERT INTO consumers(name,inbox,key_hash,can_read,can_publish) VALUES('fixture','personal',?1,1,1) RETURNING id", vec![crate::service::token_hash("not-a-real-consumer-key").into()]).await.unwrap()
 }
 
-async fn pair(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, publisher: i64, external: &str) -> i64 {
-    let id = sqlx::query_scalar("INSERT INTO notifications(publisher_id,external_id,title,message,created_at_millis) VALUES(?1,?2,'Fixture',?3,?4) RETURNING id")
-        .bind(publisher).bind(external).bind("Точный текст 😀\n'sql' — данные")
-        .bind(crate::service::admin::now()).fetch_one(&mut **tx).await.unwrap();
-    sqlx::query("INSERT INTO notification_outbox(notification_id,created_at_millis) VALUES(?1,?2)")
-        .bind(id)
-        .bind(crate::service::admin::now())
-        .execute(&mut **tx)
-        .await
-        .unwrap();
-    id
+pub(super) fn pair(
+    tx: &rusqlite::Connection,
+    publisher: i64,
+    external: &str,
+) -> rusqlite::Result<i64> {
+    let id = tx.query_row("INSERT INTO notifications(publisher_id,external_id,title,message,created_at_millis) VALUES(?1,?2,'Fixture',?3,?4) RETURNING id", params![publisher, external, "Точный текст 😀\n'sql' — данные", crate::service::admin::now()], |row| row.get::<_, i64>(0))?;
+    tx.execute(
+        "INSERT INTO notification_outbox(notification_id,created_at_millis) VALUES(?1,?2)",
+        params![id, crate::service::admin::now()],
+    )?;
+    Ok(id)
+}
+
+fn supported_version(version: &str) -> bool {
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) if (major, minor, patch) >= (3, 51, 3))
 }
 
 #[tokio::test]
@@ -33,77 +41,85 @@ async fn local_file_migration_and_connection_settings_survive_reopen() {
     let path = fixture_file("settings");
     let db = SqliteInbox::open(&path).await.unwrap();
     assert!(path.is_file());
-    let version: String = sqlx::query_scalar("SELECT sqlite_version()")
-        .fetch_one(&db.pool)
+    let version: String = native::scalar(&db.connection, "SELECT sqlite_version()", vec![])
         .await
         .unwrap();
     assert!(supported_version(&version));
-    let mut connections = Vec::new();
+    // Independent production handles replace the retired driver's pool leases.
     for _ in 0..5 {
-        connections.push(db.pool.acquire().await.unwrap());
-    }
-    for mut c in connections {
+        let c = SqliteInbox::open(&path).await.unwrap();
         assert_eq!(
-            sqlx::query_scalar::<_, String>("PRAGMA journal_mode")
-                .fetch_one(&mut *c)
+            native::scalar::<String>(&c.connection, "PRAGMA journal_mode", vec![])
                 .await
                 .unwrap(),
             "wal"
         );
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("PRAGMA synchronous")
-                .fetch_one(&mut *c)
-                .await
-                .unwrap(),
-            2
-        );
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("PRAGMA foreign_keys")
-                .fetch_one(&mut *c)
-                .await
-                .unwrap(),
-            1
-        );
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("PRAGMA busy_timeout")
-                .fetch_one(&mut *c)
-                .await
-                .unwrap(),
-            5000
-        );
+        for (sql, expected) in [
+            ("PRAGMA synchronous", 2),
+            ("PRAGMA foreign_keys", 1),
+            ("PRAGMA busy_timeout", 5000),
+        ] {
+            assert_eq!(
+                native::scalar::<i64>(&c.connection, sql, vec![])
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+        c.close().await;
     }
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("PRAGMA application_id")
-            .fetch_one(&db.pool)
+        native::scalar::<i64>(&db.connection, "PRAGMA application_id", vec![])
             .await
             .unwrap(),
         APPLICATION_ID
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM _sqlx_migrations WHERE success")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-        6
+        native::scalar::<i64>(
+            &db.connection,
+            "SELECT count(*) FROM _sqlx_migrations WHERE success",
+            vec![]
+        )
+        .await
+        .unwrap(),
+        12
     );
-    let p = publisher(&db.pool).await;
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    pair(&mut tx, p, "reopen").await;
-    tx.commit().await.unwrap();
+    let p = publisher(&db.connection).await;
+    db.connection
+        .call(move |c| -> rusqlite::Result<()> {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            pair(&tx, p, "reopen")?;
+            tx.commit()
+        })
+        .await
+        .unwrap();
+    let clone = db.clone();
     db.close().await;
+    assert!(
+        crate::service::InboxRepository::health(&clone)
+            .await
+            .is_err(),
+        "close must close every clone"
+    );
     let reopened = SqliteInbox::open(&path).await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT message FROM notifications")
-            .fetch_one(&reopened.pool)
-            .await
-            .unwrap(),
+        native::scalar::<String>(
+            &reopened.connection,
+            "SELECT message FROM notifications",
+            vec![]
+        )
+        .await
+        .unwrap(),
         "Точный текст 😀\n'sql' — данные"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notification_outbox")
-            .fetch_one(&reopened.pool)
-            .await
-            .unwrap(),
+        native::scalar::<i64>(
+            &reopened.connection,
+            "SELECT count(*) FROM notification_outbox",
+            vec![]
+        )
+        .await
+        .unwrap(),
         1
     );
     reopened.close().await;
@@ -112,51 +128,45 @@ async fn local_file_migration_and_connection_settings_survive_reopen() {
 #[tokio::test]
 async fn rollback_constraints_and_foreign_keys_do_not_admit_partial_records() {
     let db = SqliteInbox::open(&fixture_file("atomicity")).await.unwrap();
-    let p = publisher(&db.pool).await;
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    let id = pair(&mut tx, p, "rolled-back").await;
+    let p = publisher(&db.connection).await;
+    db.connection.call(move |c| -> rusqlite::Result<()> {
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = pair(&tx, p, "rolled-back")?;
+        assert!(tx.execute("INSERT INTO notification_outbox(notification_id,created_at_millis) VALUES(?1,1)", [id]).is_err());
+        tx.rollback()
+    }).await.unwrap();
+    for table in ["notifications", "notification_outbox"] {
+        assert_eq!(
+            native::scalar::<i64>(
+                &db.connection,
+                &format!("SELECT count(*) FROM {table}"),
+                vec![]
+            )
+            .await
+            .unwrap(),
+            0
+        );
+    }
     assert!(
-        sqlx::query(
-            "INSERT INTO notification_outbox(notification_id,created_at_millis) VALUES(?1,1)"
+        native::execute(
+            &db.connection,
+            "INSERT INTO notification_outbox(notification_id,created_at_millis) VALUES(99999,1)",
+            vec![]
         )
-        .bind(id)
-        .execute(&mut *tx)
         .await
         .is_err()
     );
-    tx.rollback().await.unwrap();
+    assert!(native::execute(&db.connection, "INSERT INTO consumers(name,inbox,key_hash,can_read,can_publish) VALUES('invalid','personal',X'00',1,0)", vec![]).await.is_err());
+    db.connection.call(move |c| -> rusqlite::Result<()> {
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        pair(&tx, p, "committed")?;
+        tx.commit()?;
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        assert!(tx.execute("INSERT INTO notifications(publisher_id,external_id,title,message,created_at_millis) VALUES(?1,'committed','Other','Conflict',1)", [p]).is_err());
+        tx.rollback()
+    }).await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notifications")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notification_outbox")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-        0
-    );
-    assert!(
-        sqlx::query(
-            "INSERT INTO notification_outbox(notification_id,created_at_millis) VALUES(99999,1)"
-        )
-        .execute(&db.pool)
-        .await
-        .is_err()
-    );
-    assert!(sqlx::query("INSERT INTO consumers(name,inbox,key_hash,can_read,can_publish) VALUES('invalid','personal',X'00',1,0)").execute(&db.pool).await.is_err());
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    pair(&mut tx, p, "committed").await;
-    tx.commit().await.unwrap();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    assert!(sqlx::query("INSERT INTO notifications(publisher_id,external_id,title,message,created_at_millis) VALUES(?1,'committed','Other','Conflict',1)").bind(p).execute(&mut *tx).await.is_err());
-    tx.rollback().await.unwrap();
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notifications")
-            .fetch_one(&db.pool)
+        native::scalar::<i64>(&db.connection, "SELECT count(*) FROM notifications", vec![])
             .await
             .unwrap(),
         1
@@ -166,20 +176,41 @@ async fn rollback_constraints_and_foreign_keys_do_not_admit_partial_records() {
 
 #[tokio::test]
 async fn wal_reader_sees_only_committed_rows_and_writers_keep_cursor_order() {
-    let db = SqliteInbox::open(&fixture_file("concurrency"))
-        .await
-        .unwrap();
-    let p = publisher(&db.pool).await;
-    let mut first = db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    let first_id = pair(&mut first, p, "first").await;
-    let pool = db.pool.clone();
+    let path = fixture_file("concurrency");
+    let db = SqliteInbox::open(&path).await.unwrap();
+    let second_db = SqliteInbox::open(&path).await.unwrap();
+    let reader = SqliteInbox::open(&path).await.unwrap();
+    let p = publisher(&db.connection).await;
     let (started, ready) = tokio::sync::oneshot::channel();
+    let (commit, gate) = std::sync::mpsc::channel();
+    let first_connection = db.connection.clone();
+    let first = tokio::spawn(async move {
+        first_connection
+            .call(move |c| -> rusqlite::Result<i64> {
+                let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let id = pair(&tx, p, "first")?;
+                started.send(()).unwrap();
+                gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                tx.commit()?;
+                Ok(id)
+            })
+            .await
+            .unwrap()
+    });
+    ready.await.unwrap();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let second_connection = second_db.connection.clone();
     let mut second = tokio::spawn(async move {
         started.send(()).unwrap();
-        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let id = pair(&mut tx, p, "second").await;
-        tx.commit().await.unwrap();
-        id
+        second_connection
+            .call(move |c| -> rusqlite::Result<i64> {
+                let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let id = pair(&tx, p, "second")?;
+                tx.commit()?;
+                Ok(id)
+            })
+            .await
+            .unwrap()
     });
     ready.await.unwrap();
     assert!(
@@ -189,85 +220,77 @@ async fn wal_reader_sees_only_committed_rows_and_writers_keep_cursor_order() {
     );
     let visible: i64 = tokio::time::timeout(
         Duration::from_secs(1),
-        sqlx::query_scalar("SELECT count(*) FROM notifications").fetch_one(&db.pool),
+        native::scalar(
+            &reader.connection,
+            "SELECT count(*) FROM notifications",
+            vec![],
+        ),
     )
     .await
     .unwrap()
     .unwrap();
     assert_eq!(visible, 0);
-    first.commit().await.unwrap();
+    commit.send(()).unwrap();
+    let first_id = first.await.unwrap();
     let second_id = second.await.unwrap();
     assert!(second_id > first_id);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notification_outbox")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
+        native::scalar::<i64>(
+            &db.connection,
+            "SELECT count(*) FROM notification_outbox",
+            vec![]
+        )
+        .await
+        .unwrap(),
         2
     );
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    sqlx::query("DELETE FROM notification_outbox WHERE notification_id=?1")
-        .bind(second_id)
-        .execute(&mut *tx)
+    db.connection
+        .call(move |c| -> rusqlite::Result<()> {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "DELETE FROM notification_outbox WHERE notification_id=?1",
+                [second_id],
+            )?;
+            tx.execute("DELETE FROM notifications WHERE id=?1", [second_id])?;
+            assert!(
+                pair(&tx, p, "third")? > second_id,
+                "A deleted high ID must never be reused behind a consumer cursor"
+            );
+            tx.commit()
+        })
         .await
         .unwrap();
-    sqlx::query("DELETE FROM notifications WHERE id=?1")
-        .bind(second_id)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    let next = pair(&mut tx, p, "third").await;
-    assert!(
-        next > second_id,
-        "A deleted high ID must never be reused behind a consumer cursor"
-    );
-    tx.commit().await.unwrap();
     db.close().await;
+    second_db.close().await;
+    reader.close().await;
 }
 
 #[tokio::test]
 async fn opening_a_foreign_file_is_rejected_without_changing_its_bytes() {
-    let path = fixture_file("foreign");
-    let mut c = SqliteConnectOptions::new()
-        .filename(&path)
-        .create_if_missing(true)
-        .connect()
-        .await
-        .unwrap();
-    sqlx::query("CREATE TABLE unrelated(id INTEGER PRIMARY KEY,body TEXT); INSERT INTO unrelated VALUES(1,'untouched');")
-        .execute(&mut c).await.unwrap();
-    c.close().await.unwrap();
-    let before = std::fs::read(&path).unwrap();
-    assert!(matches!(
-        SqliteInbox::open(&path).await,
-        Err(ServiceError::Invalid(
-            "The selected file is not an AInbox database"
-        ))
-    ));
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    // LIKE 'sqlite_%' would treat '_' as a wildcard and miss this foreign table.
-    let lookalike = fixture_file("foreign-prefix-lookalike");
-    let mut c = SqliteConnectOptions::new()
-        .filename(&lookalike)
-        .create_if_missing(true)
-        .connect()
-        .await
-        .unwrap();
-    sqlx::query(
-        "CREATE TABLE sqliteXnotes(body TEXT); INSERT INTO sqliteXnotes VALUES('untouched');",
-    )
-    .execute(&mut c)
-    .await
-    .unwrap();
-    c.close().await.unwrap();
-    let before = std::fs::read(&lookalike).unwrap();
-    assert!(matches!(
-        SqliteInbox::open(&lookalike).await,
-        Err(ServiceError::Invalid(
-            "The selected file is not an AInbox database"
-        ))
-    ));
-    assert_eq!(std::fs::read(&lookalike).unwrap(), before);
+    for (label, sql) in [
+        (
+            "foreign",
+            "CREATE TABLE unrelated(id INTEGER PRIMARY KEY,body TEXT); INSERT INTO unrelated VALUES(1,'untouched');",
+        ),
+        // LIKE 'sqlite_%' would miss this foreign lookalike because '_' is a wildcard.
+        (
+            "foreign-prefix-lookalike",
+            "CREATE TABLE sqliteXnotes(body TEXT); INSERT INTO sqliteXnotes VALUES('untouched');",
+        ),
+    ] {
+        let path = fixture_file(label);
+        let c = native::open(&path, false).await;
+        native::batch(&c, sql).await.unwrap();
+        c.close().await.unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            SqliteInbox::open(&path).await,
+            Err(ServiceError::Invalid(
+                "The selected file is not an AInbox database"
+            ))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
     assert!(
         SqliteInbox::open(Path::new("relative.sqlite3"))
             .await
@@ -288,29 +311,25 @@ async fn concurrent_initialization_and_newer_migrations_are_not_silently_reset()
     let a = a.unwrap();
     let b = b.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM _sqlx_migrations")
-            .fetch_one(&a.pool)
-            .await
-            .unwrap(),
-        6
+        native::scalar::<i64>(
+            &a.connection,
+            "SELECT count(*) FROM _sqlx_migrations",
+            vec![]
+        )
+        .await
+        .unwrap(),
+        12
     );
-    sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(999999999999,'Unknown future version',TRUE,X'00',0)")
-        .execute(&a.pool).await.unwrap();
+    native::execute(&a.connection, "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(999999999999,'Unknown future version',TRUE,X'00',0)", vec![]).await.unwrap();
     a.close().await;
     b.close().await;
     assert!(SqliteInbox::open(&path).await.is_err());
-    let mut c = SqliteConnectOptions::new()
-        .filename(&path)
-        .read_only(true)
-        .connect()
-        .await
-        .unwrap();
+    let c = native::open(&path, true).await;
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM _sqlx_migrations")
-            .fetch_one(&mut c)
+        native::scalar::<i64>(&c, "SELECT count(*) FROM _sqlx_migrations", vec![])
             .await
             .unwrap(),
-        7
+        13
     );
     c.close().await.unwrap();
 }
@@ -335,30 +354,30 @@ async fn process_exit_keeps_committed_wal_and_rolls_back_uncommitted_work() {
     .unwrap();
     assert!(output.status.success(), "SQLite crash fixture child failed");
     let reopened = SqliteInbox::open(&path).await.unwrap();
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notifications")
-            .fetch_one(&reopened.pool)
+    for table in ["notifications", "notification_outbox"] {
+        assert_eq!(
+            native::scalar::<i64>(
+                &reopened.connection,
+                &format!("SELECT count(*) FROM {table}"),
+                vec![]
+            )
             .await
             .unwrap(),
-        1
-    );
+            1
+        );
+    }
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notification_outbox")
-            .fetch_one(&reopened.pool)
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT external_id FROM notifications")
-            .fetch_one(&reopened.pool)
-            .await
-            .unwrap(),
+        native::scalar::<String>(
+            &reopened.connection,
+            "SELECT external_id FROM notifications",
+            vec![]
+        )
+        .await
+        .unwrap(),
         "committed-before-crash"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>("PRAGMA quick_check")
-            .fetch_one(&reopened.pool)
+        native::scalar::<String>(&reopened.connection, "PRAGMA quick_check", vec![])
             .await
             .unwrap(),
         "ok"
@@ -373,14 +392,19 @@ async fn crash_child_commit_and_exit() {
         return;
     };
     let db = SqliteInbox::open(Path::new(&path)).await.unwrap();
-    let p = publisher(&db.pool).await;
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    pair(&mut tx, p, "committed-before-crash").await;
-    tx.commit().await.unwrap();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    pair(&mut tx, p, "never-committed").await;
-    // No Drop/close/checkpoint: mimic loss of the process while a second transaction is open.
-    std::process::exit(0);
+    let p = publisher(&db.connection).await;
+    db.connection
+        .call(move |c| -> rusqlite::Result<()> {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            pair(&tx, p, "committed-before-crash")?;
+            tx.commit()?;
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            pair(&tx, p, "never-committed")?;
+            // No Drop/close/checkpoint: loss of process with a second transaction open.
+            std::process::exit(0);
+        })
+        .await
+        .unwrap();
 }
 
 #[test]
@@ -398,36 +422,19 @@ async fn inbox_api_schema_upgrades_an_existing_foundation_file_without_losing_da
         service::{InboxService, token_hash},
     };
     let path = fixture_file("upgrade");
-    let mut connection = SqliteConnectOptions::new()
-        .filename(&path)
-        .create_if_missing(true)
-        .foreign_keys(true)
-        .disable_statement_logging()
-        .connect()
-        .await
-        .unwrap();
-    sqlx::query("PRAGMA application_id = 0x41494e42")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    let original = sqlx::migrate!("./migrations/sqlite");
-    sqlx::migrate::Migrator::with_migrations(original.iter().take(1).cloned().collect())
-        .run(&mut connection)
-        .await
-        .unwrap();
+    let connection = native::open(&path, false).await;
+    native::old_prefix(&connection, 1).await;
     let key = crate::service::generate_token().unwrap();
-    sqlx::query("INSERT INTO consumers(id,name,inbox,key_hash,can_read,can_publish) VALUES(1,'existing','personal',?1,1,1)")
-        .bind(token_hash(&key)).execute(&mut connection).await.unwrap();
-    sqlx::query("INSERT INTO notifications(id,publisher_id,external_id,title,message,created_at_millis,read_at_millis) VALUES(41,1,'legacy','Existing','Original text',123,456)")
-        .execute(&mut connection).await.unwrap();
-    sqlx::query(
+    native::execute(&connection, "INSERT INTO consumers(id,name,inbox,key_hash,can_read,can_publish) VALUES(1,'existing','personal',?1,1,1)", vec![token_hash(&key).into()]).await.unwrap();
+    native::execute(&connection, "INSERT INTO notifications(id,publisher_id,external_id,title,message,created_at_millis,read_at_millis) VALUES(41,1,'legacy','Existing','Original text',123,456)", vec![]).await.unwrap();
+    native::execute(
+        &connection,
         "INSERT INTO notification_outbox(notification_id,created_at_millis) VALUES(41,123)",
+        vec![],
     )
-    .execute(&mut connection)
     .await
     .unwrap();
     connection.close().await.unwrap();
-
     let db = SqliteInbox::open(&path).await.unwrap();
     let service = InboxService::new(db.clone());
     let consumer = service.authenticate(&key).await.unwrap();
@@ -439,10 +446,13 @@ async fn inbox_api_schema_upgrades_an_existing_foundation_file_without_losing_da
     assert_eq!(list.items[0].read_at_millis, Some(456));
     assert!(list.items[0].completion.is_none());
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM telegram_cleanup_requests")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
+        native::scalar::<i64>(
+            &db.connection,
+            "SELECT count(*) FROM telegram_cleanup_requests",
+            vec![]
+        )
+        .await
+        .unwrap(),
         0
     );
     let published = service
@@ -459,10 +469,13 @@ async fn inbox_api_schema_upgrades_an_existing_foundation_file_without_losing_da
         .unwrap();
     assert!(published.request.id > 41);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notification_outbox")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
+        native::scalar::<i64>(
+            &db.connection,
+            "SELECT count(*) FROM notification_outbox",
+            vec![]
+        )
+        .await
+        .unwrap(),
         2
     );
     db.close().await;
@@ -489,8 +502,7 @@ async fn failed_outbox_request_or_cleanup_rolls_back_the_entire_inbox_action() {
         message: "Original".into(),
         session_id: None,
     };
-    sqlx::query("CREATE TRIGGER reject_outbox BEFORE INSERT ON notification_outbox BEGIN SELECT RAISE(ABORT,'fixture'); END")
-        .execute(&db.pool).await.unwrap();
+    native::execute(&db.connection, "CREATE TRIGGER reject_outbox BEFORE INSERT ON notification_outbox BEGIN SELECT RAISE(ABORT,'fixture'); END", vec![]).await.unwrap();
     assert!(matches!(
         service.publish(&consumer, draft.clone()).await,
         Err(ServiceError::Unavailable)
@@ -503,8 +515,7 @@ async fn failed_outbox_request_or_cleanup_rolls_back_the_entire_inbox_action() {
             .items
             .is_empty()
     );
-    sqlx::query("DROP TRIGGER reject_outbox")
-        .execute(&db.pool)
+    native::execute(&db.connection, "DROP TRIGGER reject_outbox", vec![])
         .await
         .unwrap();
     for (table, is_choice) in [("choice_requests", true), ("text_requests", false)] {
@@ -513,7 +524,9 @@ async fn failed_outbox_request_or_cleanup_rolls_back_the_entire_inbox_action() {
         } else {
             "CREATE TRIGGER reject_request BEFORE INSERT ON text_requests BEGIN SELECT RAISE(ABORT,'fixture'); END"
         };
-        sqlx::query(trigger).execute(&db.pool).await.unwrap();
+        native::execute(&db.connection, trigger, vec![])
+            .await
+            .unwrap();
         if is_choice {
             let choice = crate::choices::ChoiceDraft {
                 external_id: draft.external_id.clone(),
@@ -546,25 +559,26 @@ async fn failed_outbox_request_or_cleanup_rolls_back_the_entire_inbox_action() {
             "{table} failure left a notification"
         );
         assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notification_outbox")
-                .fetch_one(&db.pool)
-                .await
-                .unwrap(),
+            native::scalar::<i64>(
+                &db.connection,
+                "SELECT count(*) FROM notification_outbox",
+                vec![]
+            )
+            .await
+            .unwrap(),
             0
         );
-        sqlx::query("DROP TRIGGER reject_request")
-            .execute(&db.pool)
+        native::execute(&db.connection, "DROP TRIGGER reject_request", vec![])
             .await
             .unwrap();
     }
-    let pending = service
+    let id = service
         .publish_text(&consumer, draft)
         .await
         .unwrap()
-        .request;
-    let id = pending.id;
-    sqlx::query("CREATE TRIGGER reject_cleanup BEFORE INSERT ON telegram_cleanup_requests BEGIN SELECT RAISE(ABORT,'fixture'); END")
-        .execute(&db.pool).await.unwrap();
+        .request
+        .id;
+    native::execute(&db.connection, "CREATE TRIGGER reject_cleanup BEFORE INSERT ON telegram_cleanup_requests BEGIN SELECT RAISE(ABORT,'fixture'); END", vec![]).await.unwrap();
     assert!(matches!(
         service.mark_read(&consumer, id).await,
         Err(ServiceError::Unavailable)
@@ -585,24 +599,26 @@ async fn failed_outbox_request_or_cleanup_rolls_back_the_entire_inbox_action() {
             .is_none()
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM telegram_cleanup_requests")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
+        native::scalar::<i64>(
+            &db.connection,
+            "SELECT count(*) FROM telegram_cleanup_requests",
+            vec![]
+        )
+        .await
+        .unwrap(),
         0
     );
-    sqlx::query("DROP TRIGGER reject_cleanup")
-        .execute(&db.pool)
+    native::execute(&db.connection, "DROP TRIGGER reject_cleanup", vec![])
         .await
         .unwrap();
     service.mark_read(&consumer, id).await.unwrap();
     service.reply_text(&consumer, id, reply).await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            "SELECT reason FROM telegram_cleanup_requests WHERE notification_id=?1"
+        native::scalar::<String>(
+            &db.connection,
+            "SELECT reason FROM telegram_cleanup_requests WHERE notification_id=?1",
+            vec![id.into()]
         )
-        .bind(id)
-        .fetch_one(&db.pool)
         .await
         .unwrap(),
         "answered"

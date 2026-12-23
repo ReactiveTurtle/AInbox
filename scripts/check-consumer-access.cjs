@@ -11,9 +11,9 @@ const disableGpu = process.argv[3] === '--disable-gpu';
 
 (async () => {
   const projectRoot = path.resolve(__dirname, '..');
-  const root = path.join(projectRoot, 'web/dist/consumer-access-verify/browser');
+  const root = path.resolve(process.argv.find(arg => arg.startsWith('--assets='))?.slice(9) ?? path.join(projectRoot, 'web/dist/consumer-access-verify/browser'));
   assert.ok(fs.existsSync(path.join(root, 'index.html')));
-  const output = path.join(projectRoot, 'artifacts/consumer-access-ui', randomUUID());
+  const output = process.env.AINBOX_NAVIGATION_EVIDENCE ? path.resolve(process.env.AINBOX_NAVIGATION_EVIDENCE, 'consumer') : path.join(projectRoot, 'artifacts/consumer-access-ui', randomUUID());
   fs.mkdirSync(output, { recursive: true });
   let browser, browserServer, page, stage = 'prepare', unlocked = false, failList = false, dropCreate = false, holdCreate = false, releaseCreation;
   let browserPid;
@@ -31,13 +31,18 @@ const disableGpu = process.argv[3] === '--disable-gpu';
       const url = new URL(req.url, 'http://127.0.0.1');
       requested.push(url.pathname);
       const json = (status, data) => { if (res.writableEnded || res.destroyed) return; res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)); };
+      if (url.pathname === '/health' && req.method === 'GET') return json(200, { status: 'ok' });
       if (url.pathname.startsWith('/admin/')) {
         if (!unlocked) return json(401, {});
         if (req.method === 'GET') {
           if (url.pathname === '/admin/session') { res.writeHead(204); return res.end(); }
+          if (url.pathname === '/admin/producers') return json(200, [{ id: 85, name: 'R026 fixture Producer', createdAtMillis: 1795440000000, revokedAtMillis: null, canPublish: true, canReadOwn: true }]);
           if (failList) return json(503, {});
           if (url.pathname === '/admin/consumer-inboxes') return json(200, inboxes);
           if (url.pathname === '/admin/consumers') return json(200, clients);
+          if (url.pathname === '/admin/integrations') return json(200, []);
+          if (url.pathname === '/admin/inbox') return json(200, { items: [], nextBefore: null });
+          if (url.pathname === '/admin/telegram' || url.pathname === '/admin/vk') return json(404, {});
           return json(404, {});
         }
         assert.equal(req.headers.origin, origin);
@@ -107,14 +112,19 @@ const disableGpu = process.argv[3] === '--disable-gpu';
     stage = 'locked';
     await page.goto(`${origin}/?view=consumers`);
     await page.getByRole('heading', { name: 'Личные данные защищены' }).waitFor();
+    await page.getByRole('navigation', { name: 'Основная навигация' }).waitFor();
+    assert.equal(new URL(page.url()).hash, '#consumers');
+    assert.equal(new URL(page.url()).searchParams.has('view'), false);
+    assert.equal(await page.locator('main').count(), 1);
     await secretAbsent(); assert.equal(writes.length, 0);
     assert.ok(!requested.includes('/admin/telegram'));
-    checks.push('dedicated screen starts locked and does not use legacy Telegram auth');
+    checks.push('legacy URL opens consumers in one shared shell/menu; starts locked without legacy Telegram auth');
 
     stage = 'create';
     unlocked = true;
     await page.getByRole('button', { name: 'Проверить разрешение', exact: true }).click();
     await ready();
+    assert.equal(await page.locator('.source-policies').evaluate(element => element.open), false);
     assert.equal(await choose.isChecked(), false); assert.equal(await mark.isEnabled(), false);
     await page.getByLabel('Название приложения', { exact: true }).fill('Канал для теста');
     await choose.check(); await mark.check();
@@ -127,8 +137,70 @@ const disableGpu = process.argv[3] === '--disable-gpu';
     assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
     assert.ok(!tokens.some(token => page.url().includes(token) || logs.some(log => log.includes(token))));
     checks.push('explicit exact inbox/mark-read selection; one-time secret only in memory/DOM; source text escaped');
-    await page.getByRole('button', { name: 'Я сохранил ключ — скрыть', exact: true }).click();
+    stage = 'shared-navigation-secret-cleanup';
+    const shell = await page.locator('.layout').elementHandle();
+    await page.evaluate(() => { window.consumerNavigationMarker = 'same-document'; });
+    const nav = page.getByRole('navigation', { name: 'Основная навигация' });
+    const sections = [
+      ['Входящие', '#inbox', 'Читайте обращения, отвечайте и отмечайте прочитанное.'],
+      ['Каналы связи', '#channels', 'Где вы можете читать обращения и отвечать на них.'],
+      ['Источники', '#integrations', 'Откуда поступают обращения.'],
+    ];
+    assert.deepEqual(await nav.locator('a').evaluateAll(links => links.map(a => [a.textContent.trim(), a.getAttribute('href')])), [
+      ...sections.map(([name, href]) => [name, href]), ['Документация API ↗', '/swagger-ui/'],
+    ], 'Exact labels/hrefs and existing order, including API documentation');
+    const assertSection = async (name, href, intro) => {
+      await page.getByRole('heading', { name, exact: true, level: 1 }).waitFor();
+      assert.equal((await page.locator('.page-heading .intro').innerText()).trim(), intro);
+      assert.equal(await nav.locator('[aria-current="page"]').count(), 1);
+      assert.equal(await nav.getByRole('link', { name, exact: true }).getAttribute('aria-current'), 'page');
+      assert.equal(await shell.evaluate(element => element === document.querySelector('.layout')), true);
+      assert.equal(await page.evaluate(() => window.consumerNavigationMarker), 'same-document');
+      assert.equal(await page.getByRole('heading', { name: 'Личные данные защищены' }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Заблокировать доступ', exact: true }).count(), 1);
+      const geometry = await page.evaluate(() => ({ overflow: document.documentElement.scrollWidth > innerWidth + 1,
+        clipped: [...document.querySelectorAll('h1,.page-heading .intro,nav a')].filter(e => {
+          const rect = e.getBoundingClientRect();
+          return e.scrollWidth > e.clientWidth + 1 || rect.left < 0 || rect.right > innerWidth + 1 || rect.top < 0 || rect.bottom > innerHeight + 1;
+        }).map(e => e.textContent.trim()) }));
+      assert.deepEqual(geometry, { overflow: false, clipped: [] }, `Maximized header/menu geometry: ${name}`);
+    };
+    for (const section of sections) {
+      await nav.getByRole('link', { name: section[0], exact: true }).click();
+      assert.equal(new URL(page.url()).hash, section[1]);
+      await assertSection(...section);
+      await secretAbsent();
+      if (section[0] === 'Источники') {
+        await page.locator('[data-producer-id="85"]').waitFor(); await card(1).waitFor();
+        await page.getByRole('heading', { name: 'Регистрации Producer', exact: true }).waitFor();
+        await page.getByRole('heading', { name: 'Регистрации Consumer', exact: true }).waitFor();
+        assert.match(await page.locator('[data-producer-id="85"]').innerText(), /Публикация своих обращений: разрешена/);
+      }
+      await page.locator('main').evaluate(e => e.scrollTo({ top: 0, behavior: 'instant' }));
+      await page.screenshot({ path: path.join(output, `navigation-${section[1].slice(1)}.png`), fullPage: false });
+    }
+    for (const [hash, section] of [['#consumers', sections[2]], ['#integrations', sections[2]], ...['#channels', '#connections', '#telegram', '#vk'].map(hash => [hash, sections[1]])]) {
+      await page.goto(`${origin}/${hash}`);
+      await assertSection(...section);
+    }
+    await nav.getByRole('link', { name: 'Входящие', exact: true }).click();
+    await assertSection(...sections[0]);
+    assert.equal(posts, 1, 'Navigation and aliases never reissue a key');
+    checks.push('R026 exact three labels/hrefs/H1/intros, unchanged menu order and API link; six aliases, return to Inbox, same document/shell/simulated access, unclipped maximized header/menu; both role registries retained');
+    await nav.getByRole('link', { name: 'Каналы связи', exact: true }).click();
+    await page.getByRole('heading', { name: 'Каналы связи', exact: true }).waitFor();
     await secretAbsent();
+    assert.equal(await page.getByRole('button', { name: 'Заблокировать доступ', exact: true }).count(), 1);
+    await nav.getByRole('link', { name: 'Входящие', exact: true }).click();
+    await page.getByRole('heading', { name: 'Входящие', exact: true }).waitFor();
+    await nav.getByRole('link', { name: 'Источники', exact: true }).click();
+    await card(1).waitFor(); await secretAbsent();
+    assert.equal(await shell.evaluate(element => element === document.querySelector('.layout')), true);
+    assert.equal(await page.evaluate(() => window.consumerNavigationMarker), 'same-document');
+    assert.equal(await nav.getByRole('link', { name: 'Источники', exact: true }).getAttribute('aria-current'), 'page');
+    assert.equal(await page.getByRole('heading', { name: 'Личные данные защищены' }).count(), 0);
+    assert.equal(posts, 1);
+    checks.push('all three sections share the same shell/document/grant; leaving consumers clears one-time secret and does not reissue it');
     stage = 'reload-secret-absence';
     await page.reload(); await ready(); await card(1).waitFor(); await secretAbsent();
     assert.equal(posts, 1);
@@ -175,6 +247,12 @@ const disableGpu = process.argv[3] === '--disable-gpu';
     assert.equal(new Set(creationRequests.filter(r => r.name === 'Потерянный receipt').map(r => r.requestId)).size, 1);
     await secretAbsent();
     assert.equal(await page.getByRole('button', { name: 'Создать ключ', exact: true }).isEnabled(), false);
+    await nav.getByRole('link', { name: 'Входящие', exact: true }).click();
+    await page.getByRole('heading', { name: 'Входящие', exact: true }).waitFor();
+    await nav.getByRole('link', { name: 'Источники', exact: true }).click();
+    await page.getByRole('heading', { name: 'Проверьте результат создания', exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Создать ключ', exact: true }).isEnabled(), false);
+    assert.equal(posts, afterLostReceipt);
     await page.getByRole('button', { name: 'Обновить список', exact: true }).click();
     assert.equal(posts, afterLostReceipt);
     await card(2).getByRole('button', { name: 'Отозвать доступ', exact: true }).click();
@@ -204,6 +282,11 @@ const disableGpu = process.argv[3] === '--disable-gpu';
     const deadline = Date.now() + 5000;
     while (!releaseCreation && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
     assert.ok(releaseCreation);
+    await nav.getByRole('link', { name: 'Входящие', exact: true }).click();
+    await page.getByRole('heading', { name: 'Входящие', exact: true }).waitFor();
+    await nav.getByRole('link', { name: 'Источники', exact: true }).click();
+    await page.getByRole('heading', { name: 'Проверьте результат создания', exact: true }).waitFor();
+    await secretAbsent();
     await page.getByRole('button', { name: 'Заблокировать доступ', exact: true }).click();
     await page.getByRole('heading', { name: 'Личные данные защищены' }).waitFor();
     releaseCreation();
@@ -214,7 +297,7 @@ const disableGpu = process.argv[3] === '--disable-gpu';
     await card(3).waitFor();
     await page.getByRole('heading', { name: 'Проверьте результат создания', exact: true }).waitFor();
     assert.equal(clients.length, 3); await secretAbsent();
-    checks.push('lock clears transient data; late create response cannot reveal key; unknown retained in current screen');
+    checks.push('navigation/lock clear transient data; late create cannot reveal key; unknown admission survives section changes and lock');
 
     stage = 'expiry';
     unlocked = false;
@@ -227,7 +310,7 @@ const disableGpu = process.argv[3] === '--disable-gpu';
     assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
     assert.ok(!tokens.some(token => logs.some(log => log.includes(token))));
     assert.deepEqual(external, []); assert.deepEqual(errors, []);
-    assert.ok(requested.filter(url => url.startsWith('/admin/')).every(url => url === '/admin/lock' || url === '/admin/session' || url === '/admin/consumer-inboxes' || url.startsWith('/admin/consumers')));
+    assert.ok(requested.filter(url => url.startsWith('/admin/')).every(url => ['/admin/lock', '/admin/session', '/admin/consumer-inboxes', '/admin/integrations', '/admin/producers', '/admin/inbox', '/admin/telegram', '/admin/vk'].includes(url) || url.startsWith('/admin/consumers')));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
     checks.push('401 hides data/secret; no browser storage, console secrets, external/legacy API requests or page errors');
     // Screenshot only after the transient key has been removed. No token-bearing artifact.

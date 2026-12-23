@@ -1,4 +1,17 @@
 # AInbox development tooling. Not sourced by the service.
+function Get-AInboxCacheFileHash {
+    param([Parameter(Mandatory=$true)][string]$LiteralPath)
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    $stream = $null
+    try {
+        $stream = [IO.File]::Open($LiteralPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        return [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '')
+    } finally {
+        try { if ($null -ne $stream) { $stream.Dispose() } }
+        finally { $sha256.Dispose() }
+    }
+}
+
 function Assert-AInboxCachePath {
     param([string]$Path)
     for ($current = [IO.Path]::GetFullPath($Path); $current; $current = [IO.Path]::GetDirectoryName($current)) {
@@ -91,10 +104,10 @@ function Clear-AInboxBuildCache {
     foreach ($leaf in @('ainbox.exe','ainbox.pdb')) {
         $source = Join-Path $profile $leaf
         if (Test-Path -LiteralPath $source) {
-            $hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+            $hash = Get-AInboxCacheFileHash -LiteralPath $source
             $destination = Join-Path $stage $leaf
             [IO.File]::Copy($source, $destination, $false)
-            if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $hash) { throw "Preservation hash mismatch; backup: $stage" }
+            if ((Get-AInboxCacheFileHash -LiteralPath $destination) -ne $hash) { throw "Preservation hash mismatch; backup: $stage" }
             $preserved += [pscustomobject]@{ Leaf=$leaf; Hash=$hash; Backup=$destination }
         }
     }
@@ -116,11 +129,11 @@ function Clear-AInboxBuildCache {
             $destination = Join-Path $profile $item.Leaf
             Assert-AInboxCachePath $destination
             if (Test-Path -LiteralPath $destination) {
-                if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $item.Hash) {
+                if ((Get-AInboxCacheFileHash -LiteralPath $destination) -ne $item.Hash) {
                     throw "Candidate changed; not overwritten. Original retained at $($item.Backup)"
                 }
             } else { [IO.File]::Copy($item.Backup, $destination, $false) }
-            if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $item.Hash) { throw "Restored candidate hash mismatch; backup: $stage" }
+            if ((Get-AInboxCacheFileHash -LiteralPath $destination) -ne $item.Hash) { throw "Restored candidate hash mismatch; backup: $stage" }
         }
     }
     foreach ($item in $preserved) { [IO.File]::Delete($item.Backup) }

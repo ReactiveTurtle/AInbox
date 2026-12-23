@@ -255,7 +255,24 @@ async fn swagger_documents_real_routes_and_serves_only_local_assets_without_rela
     let spec: serde_json::Value = response.json().await.unwrap();
     assert_eq!(spec["openapi"], "3.1.0");
     assert_eq!(spec["info"]["title"], "AInbox API");
-    assert_eq!(spec["paths"].as_object().unwrap().len(), 18);
+    // ApiDoc always documents the shared routes; only a legacy build merges LegacyApiDoc.
+    let legacy_routes = [
+        ("/v1/notifications/{id}/completion", "get"),
+        ("/v1/notifications/{id}/reply", "post"),
+        ("/v1/native/sessions/{session}/permissions", "get"),
+        (
+            "/v1/native/sessions/{session}/permissions/{id}/reply",
+            "post",
+        ),
+    ];
+    assert_eq!(
+        spec["paths"].as_object().unwrap().len(),
+        if cfg!(feature = "legacy-postgres") {
+            18
+        } else {
+            14
+        }
+    );
     assert!(spec["security"].is_null());
     assert!(spec["paths"]["/health"]["get"]["security"].is_null());
     for (path, method) in [
@@ -274,14 +291,13 @@ async fn swagger_documents_real_routes_and_serves_only_local_assets_without_rela
         ("/v1/text-requests/{id}/reply", "post"),
         ("/v1/text-requests/{id}/resolve", "post"),
         ("/v1/text-requests/{id}/cancel", "post"),
-        ("/v1/notifications/{id}/completion", "get"),
-        ("/v1/notifications/{id}/reply", "post"),
-        ("/v1/native/sessions/{session}/permissions", "get"),
-        (
-            "/v1/native/sessions/{session}/permissions/{id}/reply",
-            "post",
-        ),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        legacy_routes
+            .into_iter()
+            .filter(|_| cfg!(feature = "legacy-postgres")),
+    ) {
         let operation = &spec["paths"][path][method];
         assert_eq!(
             operation["security"],
@@ -290,6 +306,13 @@ async fn swagger_documents_real_routes_and_serves_only_local_assets_without_rela
         for status in ["401", "403", "503"] {
             assert!(operation["responses"][status].is_object());
         }
+    }
+    #[cfg(not(feature = "legacy-postgres"))]
+    for (path, _) in legacy_routes {
+        assert!(
+            spec["paths"].get(path).is_none(),
+            "Legacy-only path exposed: {path}"
+        );
     }
     assert_eq!(
         spec["components"]["securitySchemes"]["consumerBearer"]["scheme"],

@@ -3,12 +3,30 @@ use std::future::Future;
 use super::{InboxRepository, InboxService, ServiceError};
 use crate::{
     inbox::Consumer,
+    integrations::actions::ProducerActionConnection,
     integrations::events::{IntegrationEvent, PublishedIntegrationEvent},
     integrations::{IntegrationDraft, IntegrationInfo, RegisteredIntegration},
 };
 
 /// A separate persistence capability; legacy/memory Inbox adapters need not expose registration.
 pub trait IntegrationRepository: InboxRepository {
+    fn completion_policy(
+        &self,
+        consumer: &Consumer,
+    ) -> impl Future<Output = Result<crate::integrations::CompletionPolicy, ServiceError>> + Send;
+    fn producer_action_connection(
+        &self,
+        consumer: &Consumer,
+    ) -> impl Future<Output = Result<Option<ProducerActionConnection>, ServiceError>> + Send;
+    fn enroll_producer_action_connection(
+        &self,
+        consumer: &Consumer,
+        connection: ProducerActionConnection,
+    ) -> impl Future<Output = Result<(), ServiceError>> + Send;
+    fn disable_producer_action_connection(
+        &self,
+        consumer: &Consumer,
+    ) -> impl Future<Output = Result<(), ServiceError>> + Send;
     fn apply_integration_event(
         &self,
         consumer: &Consumer,
@@ -29,6 +47,15 @@ pub trait IntegrationRepository: InboxRepository {
 }
 
 impl<R: IntegrationRepository> InboxService<R> {
+    pub async fn completion_policy(
+        &self,
+        consumer: &Consumer,
+    ) -> Result<crate::integrations::CompletionPolicy, ServiceError> {
+        if !consumer.can_read {
+            return Err(ServiceError::Forbidden);
+        }
+        self.repository.completion_policy(consumer).await
+    }
     pub async fn apply_integration_event(
         &self,
         consumer: &Consumer,

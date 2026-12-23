@@ -91,6 +91,40 @@ async fn cli_core_uses_adjacent_sqlite_ignores_legacy_connections_and_survives_r
         .await
         .unwrap();
     let token = registration["token"].as_str().unwrap();
+    let consumer: Value = client
+        .post(format!("{base}/v1/consumers"))
+        .json(&json!({"name":"CLI Consumer fixture"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let consumer_token = consumer["token"].as_str().unwrap();
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/consumers/inbox"))
+            .bearer_auth(consumer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let canonical_producer: Value = client
+        .get(format!("{base}/v1/producers/current"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(canonical_producer["id"], registration["id"]);
     let saved: Value = client.post(format!("{base}/v1/notifications")).bearer_auth(token)
         .json(&json!({"externalId":"restart-event","title":"Fixture","message":"Сохранено в файле 😀","sessionId":null}))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
@@ -103,7 +137,7 @@ async fn cli_core_uses_adjacent_sqlite_ignores_legacy_connections_and_survives_r
             .await
             .unwrap()
             .status(),
-        404
+        401
     );
     drop(child); // Abrupt stop after acknowledged commit, not a graceful checkpoint.
     let mut restarted = start(&executable, &cwd, port);
@@ -133,6 +167,60 @@ async fn cli_core_uses_adjacent_sqlite_ignores_legacy_connections_and_survives_r
         .unwrap();
     assert_eq!(info["id"], registration["id"]);
     assert!(info.get("token").is_none());
+    let consumer_info: Value = client
+        .get(format!("{base}/v1/consumers/current"))
+        .bearer_auth(consumer_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(consumer_info["id"], consumer["id"]);
+    assert_eq!(consumer_info["grants"], json!([]));
+    assert!(consumer_info.get("token").is_none());
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/producers/current"))
+            .bearer_auth(consumer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        client
+            .delete(format!("{base}/v1/consumers/current"))
+            .bearer_auth(consumer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/consumer/inbox"))
+            .bearer_auth(consumer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/producers/current"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
     assert_eq!(
         client
             .delete(format!("{base}/v1/integrations/current"))
@@ -161,4 +249,28 @@ async fn cli_core_uses_adjacent_sqlite_ignores_legacy_connections_and_survives_r
         .output()
         .unwrap();
     assert!(!invalid.status.success());
+    #[cfg(not(feature = "legacy-postgres"))]
+    for args in [
+        vec!["serve", "127.0.0.1:0"],
+        vec!["key", "create", "fixture", "personal", "read"],
+        vec!["key", "revoke", "1"],
+        vec!["all"],
+    ] {
+        let log_directory = root.join("legacy-must-not-initialize-logs");
+        let denied = Command::new(&executable)
+            .args(args)
+            .current_dir(&cwd)
+            .env("AINBOX_DATABASE_URL", "not-a-database-url")
+            .env("AINBOX_LOG_DIRECTORY", &log_directory)
+            .output()
+            .unwrap();
+        assert!(!denied.status.success());
+        assert!(
+            String::from_utf8_lossy(&denied.stderr)
+                .contains("requires the explicit legacy-postgres")
+                || String::from_utf8_lossy(&denied.stderr)
+                    .contains("require the explicit legacy-postgres")
+        );
+        assert!(!log_directory.exists());
+    }
 }

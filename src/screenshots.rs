@@ -95,6 +95,7 @@ pub struct ScreenshotBinding {
     pub anchor_message_id: String,
 }
 
+#[cfg(any(feature = "legacy-postgres", test))]
 impl ScreenshotBinding {
     pub(crate) fn validate(&self) -> Result<(), ServiceError> {
         if self.origin.is_empty()

@@ -406,7 +406,8 @@ mod tests {
         assert!(instructions.contains("docs/agent-screenshots.md"));
         assert!(docs.contains("глобальные OpenCode `instructions`"));
         for required in [
-            "Отдельная просьба «пришли в Telegram»",
+            "только при явном согласии",
+            "пользователя на доставку в уже подтверждённый Telegram-чат",
             "НЕ отправляют вложение",
             "send-screenshot.ps1",
             "-StatusOnly",

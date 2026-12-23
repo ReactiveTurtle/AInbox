@@ -1,3 +1,4 @@
+#![cfg(feature = "legacy-postgres")]
 use ainbox::{
     choices::ChoiceStatus,
     inbox::NotificationDraft,

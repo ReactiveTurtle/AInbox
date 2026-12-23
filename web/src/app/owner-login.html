@@ -1,0 +1,95 @@
+<main
+  class="auth-page"
+  [attr.aria-label]="state() === 'register' ? 'Регистрация в AInbox' : 'Вход в AInbox'"
+>
+  <header class="auth-brand" aria-label="AInbox">
+    <span class="brand-mark" aria-hidden="true">A</span>
+    <span>AInbox</span>
+  </header>
+  <section id="owner-auth" aria-labelledby="owner-heading">
+    <h1 id="owner-heading">
+      {{
+        state() === 'register'
+          ? 'Создать аккаунт'
+          : state() === 'login'
+            ? 'Войти'
+            : 'Доступ к AInbox'
+      }}
+    </h1>
+    @if (accessError()) {
+      <p class="error" role="alert">{{ accessError() }}</p>
+    }
+    @if (notice()) {
+      <p class="notice" role="status">{{ notice() }}</p>
+    }
+    @if (owner.storageError()) {
+      <p class="error" role="alert">{{ owner.storageError() }}</p>
+    }
+    @if (message()) {
+      <p class="error" role="alert">{{ message() }}</p>
+    }
+    @if (state() === 'checking') {
+      <p role="status">Проверяем аккаунт и сеанс…</p>
+    }
+    @if (state() === 'register' || state() === 'login') {
+      <form novalidate (submit)="$event.preventDefault(); submit(login, password, confirmation)">
+        <label
+          >Логин<input
+            #login
+            name="username"
+            autocomplete="username"
+            required
+            [disabled]="busy() || !!owner.storageError()"
+        /></label>
+        <label
+          >Пароль<input
+            #password
+            name="password"
+            type="password"
+            [autocomplete]="state() === 'register' ? 'new-password' : 'current-password'"
+            required
+            [disabled]="busy() || !!owner.storageError()"
+            [attr.aria-invalid]="passwordTouched() && passwordIssue() ? 'true' : null"
+            [attr.aria-describedby]="
+              passwordTouched() && passwordIssue() ? 'owner-password-error' : null
+            "
+            (input)="validatePassword(password, confirmation, 'password')"
+            (blur)="validatePassword(password, confirmation, 'password')"
+        /></label>
+        @if (passwordTouched() && passwordIssue()) {
+          <p id="owner-password-error" class="error field-error" role="alert">
+            {{ passwordError() }}
+          </p>
+        }
+        <label [hidden]="state() !== 'register'"
+          >Повторите пароль<input
+            #confirmation
+            name="confirmation"
+            type="password"
+            autocomplete="new-password"
+            [required]="state() === 'register'"
+            [disabled]="state() !== 'register' || busy() || !!owner.storageError()"
+            [attr.aria-invalid]="confirmationTouched() && confirmationIssue() ? 'true' : null"
+            [attr.aria-describedby]="
+              confirmationTouched() && confirmationIssue() ? 'owner-confirmation-error' : null
+            "
+            (input)="validatePassword(password, confirmation, 'confirmation')"
+            (blur)="validatePassword(password, confirmation, 'confirmation')"
+        /></label>
+        @if (state() === 'register' && confirmationTouched() && confirmationIssue()) {
+          <p id="owner-confirmation-error" class="error field-error" role="alert">
+            {{ confirmationError() }}
+          </p>
+        }
+        <button class="primary" type="submit" [disabled]="busy() || !!owner.storageError()">
+          {{ busy() ? 'Проверяем…' : state() === 'register' ? 'Создать аккаунт' : 'Войти' }}
+        </button>
+      </form>
+    }
+    @if (state() === 'error') {
+      <button type="button" (click)="loadStatus()" [disabled]="busy()">
+        Проверить состояние аккаунта
+      </button>
+    }
+  </section>
+</main>

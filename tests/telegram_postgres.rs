@@ -1,4 +1,5 @@
 //! Opt-in isolated UI/API/PostgreSQL scenario. Never contacts real Telegram or OpenCode.
+#![cfg(feature = "legacy-postgres")]
 use ainbox::{
     postgres::PostgresInbox,
     secrets::{SecretStore, WindowsSecrets},

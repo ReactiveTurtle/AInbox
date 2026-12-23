@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { startCompletionSource } from "../src/completion-source.mjs";
 import { COMPLETION_EVENT_TYPES } from "../src/completion-bridge.mjs";
+import { sessionInfo } from "./fixtures/session-info.mjs";
 
 function channel() {
   const entries = [];
@@ -67,7 +68,9 @@ async function canBind(port) {
 }
 async function core(t) {
   const token = `ainbox_${randomBytes(32).toString("hex")}`;
-  const f = { posts: 0, gets: 0, events: [], states: new Map(), revoked: false, unavailable: false, loseRegistration: false, draft: null, token };
+  const f = { posts: 0, gets: 0, events: [], states: new Map(), revoked: false, unavailable: false, loseRegistration: false, draft: null, token,
+    completionPolicy: { enabled: true, revision: 0, enabledSinceMillis: 0 },
+    policy: { includeChildSessions: false, enabledSinceMillis: null }, policyStatus: 200, policyDisconnect: false, policyHang: false, beforePolicy: null };
   const server = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/v1/integrations" && req.method === "POST") {
@@ -79,8 +82,20 @@ async function core(t) {
     if (req.headers.authorization !== `Bearer ${token}` || f.revoked) {
       res.writeHead(401); res.end("{}"); return;
     }
+    if (req.url === "/v1/producers/current/completion-policy" && req.method === "GET") {
+      res.writeHead(200); res.end(JSON.stringify(f.completionPolicy)); return;
+    }
     if (req.url === "/v1/integrations/current" && req.method === "GET") {
-      f.gets++; res.end(JSON.stringify({ id: 1, name: "OpenCode", apiBaseUrl: f.draft.apiBaseUrl, createdAtMillis: 1 })); return;
+      f.gets++;
+      if (f.beforePolicy) await f.beforePolicy();
+      if (f.policyDisconnect) { req.socket.destroy(); return; }
+      if (f.policyHang) return;
+      res.writeHead(f.policyStatus);
+      res.end(JSON.stringify({ id: 1, name: "OpenCode", apiBaseUrl: f.draft.apiBaseUrl, createdAtMillis: 1, ...f.policy })); return;
+    }
+    if (req.url === "/v1/producers/current/action-connection" && req.method === "PUT") {
+      let raw = ""; for await (const chunk of req) raw += chunk;
+      f.callback = JSON.parse(raw); res.writeHead(204); res.end(); return;
     }
     if (req.url === "/v1/integrations/current/events" && req.method === "POST") {
       let raw = ""; for await (const chunk of req) raw += chunk;
@@ -102,17 +117,36 @@ async function core(t) {
 async function context(core, override = {}) {
   const stream = channel();
   const reads = [];
+  const messageIDs = new Map();
+  const push = stream.push.bind(stream);
+  stream.push = event => {
+    if (event.type === "session.step.ended" && typeof event.data?.assistantMessageID === "string") {
+      const ids = messageIDs.get(event.data.sessionID) ?? new Set();
+      ids.add(event.data.assistantMessageID); messageIDs.set(event.data.sessionID, ids);
+    }
+    return push(event);
+  };
+  const fixture = { stream, reads, async readMessage(input, requestOptions) {
+    assert.ok(requestOptions.signal instanceof AbortSignal);
+    return { id: input.messageID, type: "assistant", finish: "stop", time: { created: 1, completed: 2 },
+      content: [{ type: "reasoning", text: "PRIVATE_REASONING" }, { type: "text", text: "Fixture final" }] };
+  } };
   const ctx = {
     app: { version: "2.2.7" },
     location: { directory: resolve("artifacts/source-location"), workspaceID: "work_one", project: { id: "project_one" } },
     options: { enabled: true, profileId: "fixture-one", providerPort: await unusedPort(), sessions: ["ses_one"], coreBaseUrl: core.baseUrl },
     storage: memory(),
-    session: { message: { async get(input, requestOptions) {
+    session: { async get({ sessionID }, requestOptions) {
+      assert.ok(requestOptions.signal instanceof AbortSignal);
+      return sessionInfo(sessionID, ctx.location);
+    }, async context(input, requestOptions) {
       reads.push(input);
       assert.ok(requestOptions.signal instanceof AbortSignal);
-      return { id: input.messageID, type: "assistant", finish: "stop", time: { created: 1, completed: 2 },
-        content: [{ type: "reasoning", text: "PRIVATE_REASONING" }, { type: "text", text: "Fixture final" }] };
-    } } },
+      const result = [];
+      for (const messageID of messageIDs.get(input.sessionID) ?? ["msg_final"])
+        result.push(await fixture.readMessage({ ...input, messageID }, requestOptions));
+      return result;
+    } },
     event: { subscribe(options) {
       assert.deepEqual(options.types, [...COMPLETION_EVENT_TYPES]);
       options.signal.addEventListener("abort", () => stream.close(), { once: true });
@@ -120,7 +154,8 @@ async function context(core, override = {}) {
     } },
     ...override,
   };
-  return { ctx, stream, reads };
+  fixture.ctx = ctx;
+  return fixture;
 }
 function native(ctx, type, seq, extra = {}) {
   return { id: `evt_${seq}`, type, durable: { aggregateID: "ses_one", seq },
@@ -141,11 +176,48 @@ async function start(t, f, secrets = vault()) {
   return { source, secrets, diagnostics };
 }
 
+test("completion runtime enrolls its scoped callback and delivers a task to the original native session", async t => {
+  const http = await core(t), f = await context(http), nativeCalls = [];
+  f.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, f.ctx.location);
+  f.ctx.session.prompt = async input => {
+    nativeCalls.push(input);
+    return { id: input.id, sessionID: input.sessionID, type: "user", delivery: "queue",
+      payload: { text: input.text, metadata: input.metadata } };
+  };
+  const originalContext = f.ctx.session.context;
+  f.ctx.session.context = (input, options) => originalContext(input, options ?? { signal: AbortSignal.timeout(5000) });
+  const { source } = await start(t, f);
+  await execution(f); await source.idle();
+  const event = http.events.find(event => event.state === "active");
+  assert.ok(event); assert.match(http.callback.token, /^[a-f0-9]{64}$/);
+  const body = { dispatchId: `dispatch_${"a".repeat(64)}`, externalId: event.externalId,
+    sourceRef: event.sourceRef, action: { type: "newTask", text: "  Original session task\n😀  " } };
+  const call = () => fetch(`${http.draft.apiBaseUrl}ainbox/v1/connections/${http.callback.routeKey}/actions`, {
+    method: "POST", headers: { authorization: `Bearer ${http.callback.token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  assert.deepEqual(await (await call()).json(), { dispatchId: body.dispatchId, state: "accepted" });
+  assert.deepEqual(await (await call()).json(), { dispatchId: body.dispatchId, state: "accepted" });
+  assert.equal(nativeCalls.length, 1); assert.equal(nativeCalls[0].sessionID, "ses_one");
+  assert.equal(nativeCalls[0].text, body.action.text);
+});
+
 test("disabled setup touches no credentials, listeners, storage or subscriptions", async () => {
   let opened = false;
   const source = await startCompletionSource({ options: {}, app: {} }, { openSecrets: async () => { opened = true; throw new Error("must not run"); } });
   await source.idle(); await source.close();
   assert.equal(opened, false);
+});
+
+test("startup progress identifies a credential-store failure without opening a native subscription", async t => {
+  const http = await core(t);
+  const f = await context(http);
+  const phases = [];
+  await assert.rejects(startCompletionSource(f.ctx, {
+    initializationProgress: phase => phases.push(phase),
+    openSecrets: async () => { throw Object.assign(new Error("PRIVATE_NATIVE_SECRET"), { code: "AINBOX_SECRET_STORE_UNAVAILABLE" }); },
+  }), error => error.code === "AINBOX_SECRET_STORE_UNAVAILABLE");
+  assert.deepEqual(phases, ["configuration", "saved_state", "listener", "credential_store"]);
+  assert.equal(http.posts, 0);
+  await canBind(f.ctx.options.providerPort);
 });
 
 test("public setup registers, observes completion, publishes only final text and releases its listener", async t => {
@@ -158,13 +230,204 @@ test("public setup registers, observes completion, publishes only final text and
   await execution(f); await source.idle();
   assert.equal(http.events.length, 1);
   assert.equal(http.events[0].message, "Fixture final");
-  assert.deepEqual(f.reads, [{ sessionID: "ses_one", messageID: "msg_final" }]);
+  assert.deepEqual(f.reads, [{ sessionID: "ses_one" }]);
   assert.equal((await source.status()).pendingEvents, 0);
   assert.ok(!JSON.stringify([...f.ctx.storage.records]).includes(http.token));
   assert.ok(!JSON.stringify([...f.ctx.storage.records]).includes("PRIVATE_REASONING"));
   await source.close();
   assert.equal(f.stream.closed, true);
   await canBind(f.ctx.options.providerPort);
+});
+
+test("actual public context surface handles location-less lifecycle and selects exact ID rather than latest assistant", async t => {
+  const http = await core(t), f = await context(http);
+  assert.equal(f.ctx.session.message, undefined);
+  const calls = [];
+  const message = (id, text) => ({ id, type: "assistant", finish: "stop", time: { created: 1, completed: 2 }, content: [{ type: "text", text }] });
+  f.ctx.session.context = async (input, { signal }) => {
+    calls.push(input); assert.ok(signal instanceof AbortSignal);
+    return [message("msg_older", "PRIVATE_OTHER_MESSAGE"), message("msg_final", "Exact selected result"),
+      message("msg_latest", "PRIVATE_LATEST_MESSAGE")];
+  };
+  const { source } = await start(t, f);
+  for (const event of [native(f.ctx, "session.execution.started", 1),
+    native(f.ctx, "session.step.ended", 2, { assistantMessageID: "msg_final", finish: "stop" }), native(f.ctx, "session.execution.succeeded", 3)]) {
+    if (event.type !== "session.step.ended") delete event.location;
+    await f.stream.push(event);
+  }
+  await source.idle();
+  assert.deepEqual(calls, [{ sessionID: "ses_one" }]);
+  assert.equal(http.events.length, 1); assert.equal(http.events[0].message, "Exact selected result");
+  assert.equal(http.events[0].sourceRef.messageId, "msg_final");
+  assert.doesNotMatch(JSON.stringify([...f.ctx.storage.records]), /PRIVATE_(OTHER|LATEST)_MESSAGE/);
+});
+
+test("invalid, compacted-away or duplicated exact native context message retains queue without latest-message fallback", async t => {
+  const message = id => ({ id, type: "assistant", finish: "stop", time: { created: 1, completed: 2 }, content: [{ type: "text", text: "Wrong latest" }] });
+  for (const result of [null, { data: [message("msg_final")] }, [message("msg_latest")], [message("msg_final"), message("msg_final")]]) {
+    const http = await core(t), f = await context(http);
+    const read = f.ctx.session.context;
+    f.ctx.session.context = async () => result;
+    const { source } = await start(t, f);
+    await execution(f); await source.idle();
+    assert.equal(http.events.length, 0); assert.equal((await source.status()).pendingReads, 1);
+    f.ctx.session.context = read;
+    await source.setWatchMode({ sessionID: "ses_one", mode: "inherit", expectedRevision: 0 });
+    await source.idle();
+    assert.equal(http.events.length, 1); assert.equal(http.events[0].sourceRef.messageId, "msg_final");
+    assert.equal((await source.status()).pendingReads, 0);
+    await source.close();
+  }
+});
+
+test("two project sources share the configured listener but isolate watch, secrets, reads and unload", async t => {
+  const httpA = await core(t);
+  const httpB = await core(t);
+  httpA.completionPolicy = httpB.completionPolicy = {enabled:false,revision:0,enabledSinceMillis:null};
+  const a = await context(httpA);
+  const b = await context(httpB);
+  a.ctx.options.sessions = [];
+  b.ctx.options.sessions = [];
+  b.ctx.options.providerPort = a.ctx.options.providerPort;
+  b.ctx.location = { directory: resolve("artifacts/source-location-b"), workspaceID: "work_b", project: { id: "project_b" } };
+  b.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, b.ctx.location, "project_b");
+  const getMessageB = b.readMessage;
+  b.readMessage = async (...args) => {
+    const message = await getMessageB(...args);
+    message.time.completed = Date.now() + 1000;
+    return message;
+  };
+  const secrets = vault();
+  let watchA, watchB;
+  const sourceA = await startCompletionSource(a.ctx, { openSecrets: secrets.openSecrets, registerWatch: async h => { watchA = h; } });
+  t.after(() => sourceA.close());
+  const sourceB = await startCompletionSource(b.ctx, { openSecrets: secrets.openSecrets, registerWatch: async h => { watchB = h; } });
+  t.after(() => sourceB.close());
+  await sourceA.idle(); await sourceB.idle();
+  assert.equal(httpA.posts, 1); assert.equal(httpB.posts, 1);
+  assert.equal(httpA.draft.apiBaseUrl, httpB.draft.apiBaseUrl);
+  assert.equal(secrets.opened.length, 2);
+  assert.notEqual(secrets.opened[0].profile, secrets.opened[1].profile);
+  assert.equal((await watchA.getWatch({ sessionID: "ses_one" })).enabled, false);
+  assert.equal((await watchB.getWatch({ sessionID: "ses_one" })).enabled, false);
+  const stateA = await watchA.getWatch({ sessionID: "ses_one" });
+  await watchA.setWatch({ sessionID: "ses_one", enabled: true, expectedRevision: stateA.revision });
+  assert.equal((await watchB.getWatch({ sessionID: "ses_one" })).enabled, false);
+  // Even the same exact session ID must not permit reading an event from another location.
+  await a.stream.push(native(b.ctx, "session.execution.started", 1));
+  await sourceA.idle();
+  assert.equal(a.reads.length, 0); assert.equal(b.reads.length, 0);
+  assert.equal(httpA.events.length, 0); assert.equal(httpB.events.length, 0);
+  await sourceA.close();
+  assert.equal((await fetch(httpB.draft.apiBaseUrl)).status, 401);
+  const stateB = await watchB.getWatch({ sessionID: "ses_one" });
+  await watchB.setWatch({ sessionID: "ses_one", enabled: true, expectedRevision: stateB.revision });
+  assert.equal((await watchB.getWatch({ sessionID: "ses_one" })).enabled, true);
+  await execution(b); await sourceB.idle();
+  assert.equal(httpA.events.length, 0);
+  assert.equal(httpB.events.length, 1);
+  assert.equal(httpB.events[0].sourceRef.projectId, "project_b");
+  await sourceB.close();
+  await canBind(a.ctx.options.providerPort);
+});
+
+test("public setup addresses metadata first: selected child and nested child suppressed, independent roots published", async t => {
+  const http = await core(t);
+  const f = await context(http);
+  f.ctx.options.sessions = ["ses_one", "ses_child", "ses_nested", "ses_root"];
+  const lookups = [];
+  f.ctx.session.get = async ({ sessionID }, { signal }) => {
+    assert.equal(signal.aborted, false);
+    lookups.push(sessionID);
+    return sessionInfo(sessionID, f.ctx.location, "project_one", sessionID === "ses_child" ? { parentID: "ses_one" }
+      : sessionID === "ses_nested" ? { parentID: "ses_child" } : {});
+  };
+  const { source } = await start(t, f);
+  for (const sessionID of ["ses_child", "ses_one", "ses_unselected", "ses_nested", "ses_root"]) {
+    for (const [type, seq, extra] of [["session.execution.started", 1, {}], ["session.step.ended", 2,
+      { assistantMessageID: "msg_final", finish: "stop" }], ["session.execution.succeeded", 3, {}]]) {
+      const event = native(f.ctx, type, seq, extra);
+      event.id = `evt_${sessionID}_${seq}`; event.data.sessionID = sessionID; event.durable.aggregateID = sessionID;
+      await f.stream.push(event);
+    }
+  }
+  await source.idle();
+  assert.deepEqual(f.reads.map(r => r.sessionID), ["ses_one", "ses_unselected", "ses_root"]);
+  assert.deepEqual(http.events.map(e => e.sourceRef.sessionId), ["ses_one", "ses_unselected", "ses_root"]);
+  assert.ok(lookups.includes("ses_unselected"));
+});
+
+test("public setup reload rechecks queued active events before any child publication", async t => {
+  const http = await core(t); http.unavailable = true;
+  const f = await context(http);
+  const first = await start(t, f);
+  await execution(f); await first.source.idle();
+  await first.source.close();
+  const before = http.events.length;
+  const reloaded = await context(http, { options: f.ctx.options, storage: f.ctx.storage });
+  reloaded.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, reloaded.ctx.location, "project_one", { parentID: "ses_parent" });
+  http.unavailable = false;
+  const second = await start(t, reloaded, first.secrets);
+  assert.equal(http.events.length, before);
+  assert.equal((await second.source.status()).pendingEvents, 1);
+  assert.equal(reloaded.reads.length, 0);
+  assert.ok(second.diagnostics.includes("child_session_excluded"));
+});
+
+test("public setup retains failed metadata reads on reload and excludes restored child tasks", async t => {
+  const http = await core(t);
+  const f = await context(http);
+  f.ctx.session.get = async () => { throw new Error("PRIVATE_LOOKUP_FAILURE"); };
+  const first = await start(t, f);
+  await execution(f); await first.source.idle();
+  assert.equal((await first.source.status()).pendingReads, 1);
+  assert.equal(f.reads.length, 0); assert.equal(http.events.length, 0);
+  await first.source.close();
+  const reloaded = await context(http, { options: f.ctx.options, storage: f.ctx.storage });
+  reloaded.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, reloaded.ctx.location, "project_one", { parentID: "ses_parent" });
+  const second = await start(t, reloaded, first.secrets);
+  assert.equal((await second.source.status()).pendingReads, 1);
+  assert.equal(reloaded.reads.length, 0); assert.equal(http.events.length, 0);
+  assert.ok(!JSON.stringify([...f.ctx.storage.records]).includes("PRIVATE_LOOKUP_FAILURE"));
+});
+
+test("public metadata timeout retains the read and later native activity retries successfully", { timeout: 15000 }, async t => {
+  const http = await core(t);
+  const f = await context(http);
+  let recover = false, lookupSignal;
+  f.ctx.session.get = async ({ sessionID }, { signal }) => {
+    if (recover) return sessionInfo(sessionID, f.ctx.location);
+    lookupSignal = signal;
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("PRIVATE_TIMEOUT")), { once: true }));
+  };
+  const { source } = await start(t, f);
+  await execution(f); await source.idle();
+  assert.equal(lookupSignal.aborted, true);
+  assert.equal(f.reads.length, 0); assert.equal(http.events.length, 0);
+  assert.equal((await source.status()).pendingReads, 1);
+  recover = true;
+  await f.stream.push(native(f.ctx, "session.execution.started", 5)); await source.idle();
+  assert.equal(f.reads.length, 1);
+  assert.deepEqual(http.events.map(e => e.state), ["obsolete", "active"]);
+  assert.deepEqual([...http.states.values()], ["obsolete"]);
+  assert.equal((await source.status()).pendingReads, 0);
+});
+
+test("public metadata lookup is aborted on close without native final read or publication", async t => {
+  const http = await core(t);
+  const f = await context(http);
+  let began, signal;
+  const reading = new Promise(resolve => { began = resolve; });
+  f.ctx.session.get = async (_input, options) => {
+    signal = options.signal; began();
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("PRIVATE_ABORT")), { once: true }));
+  };
+  const { source } = await start(t, f);
+  await execution(f); await reading;
+  await source.close();
+  assert.equal(signal.aborted, true);
+  assert.equal(f.reads.length, 0); assert.equal(http.events.length, 0);
+  assert.equal((await source.status()).pendingReads, 1);
 });
 
 test("reload reuses identity and stored current result; a new execution closes the exact old item", async t => {
@@ -189,11 +452,73 @@ test("reload reuses identity and stored current result; a new execution closes t
 test("foreign session/location cannot trigger native reads or event publication through setup", async t => {
   const http = await core(t);
   const f = await context(http);
-  const { source } = await start(t, f);
+  const lookups = [];
+  const getSession = f.ctx.session.get;
+  f.ctx.session.get = async (...args) => { lookups.push(args[0].sessionID); return getSession(...args); };
+  const { source, diagnostics } = await start(t, f);
   const foreign = native(f.ctx, "session.execution.succeeded", 1); foreign.data.sessionID = "ses_other";
+  foreign.durable.aggregateID = "ses_other";
   const otherLocation = native(f.ctx, "session.execution.succeeded", 1); otherLocation.location.directory = resolve("artifacts/other-location");
   await f.stream.push(foreign); await f.stream.push(otherLocation); await source.idle();
-  assert.equal(f.reads.length, 0); assert.equal(http.events.length, 0);
+  assert.deepEqual(lookups, []); assert.equal(f.reads.length, 0); assert.equal(http.events.length, 0);
+  assert.equal(f.stream.closed, false); assert.deepEqual(diagnostics, []);
+  await execution(f); await source.idle();
+  assert.deepEqual(f.reads, [{ sessionID: "ses_one" }]);
+  assert.deepEqual(http.events.map(event => event.sourceRef.sessionId), ["ses_one"]);
+  assert.ok(lookups.length > 0 && lookups.every(sessionID => sessionID === "ses_one"));
+});
+
+test("malformed aggregate for an untracked session is ignored without closing the source or native/HTTP work", async t => {
+  const http = await core(t);
+  const f = await context(http);
+  const lookups = [];
+  const getSession = f.ctx.session.get;
+  f.ctx.session.get = async (...args) => { lookups.push(args[0].sessionID); return getSession(...args); };
+  const { source, diagnostics } = await start(t, f);
+  const before = structuredClone([...f.ctx.storage.records]);
+  const gets = http.gets;
+  const foreign = native(f.ctx, "session.execution.succeeded", 1); foreign.data.sessionID = "ses_other";
+  await f.stream.push(foreign); await source.idle();
+  assert.equal(f.stream.closed, false); assert.deepEqual(diagnostics, []);
+  assert.deepEqual(lookups, []); assert.deepEqual(f.reads, []); assert.deepEqual(http.events, []);
+  assert.equal(http.posts, 1); assert.equal(http.gets, gets);
+  assert.deepEqual([...f.ctx.storage.records], before);
+  await execution(f); await source.idle();
+  assert.deepEqual(f.reads, [{ sessionID: "ses_one" }]);
+  assert.deepEqual(http.events.map(event => event.sourceRef.sessionId), ["ses_one"]);
+  assert.ok(lookups.length > 0 && lookups.every(sessionID => sessionID === "ses_one"));
+});
+
+test("malformed aggregate for a tracked session closes the source with a redacted diagnostic and no publication", { timeout: 5000 }, async t => {
+  const http = await core(t);
+  const f = await context(http);
+  const lookups = [];
+  f.ctx.session.get = async ({ sessionID }) => { lookups.push(sessionID); throw new Error("must not read metadata"); };
+  const diagnostics = [], secrets = vault();
+  let disposed = 0, acknowledgeDisposal;
+  const automaticClose = new Promise(resolve => { acknowledgeDisposal = resolve; });
+  const source = await startCompletionSource(f.ctx, {
+    openSecrets: secrets.openSecrets, report: code => diagnostics.push(code),
+    registerWatch: async () => ({ async dispose() { disposed++; acknowledgeDisposal(); } }),
+  });
+  t.after(() => source.close());
+  await source.idle();
+  const before = structuredClone([...f.ctx.storage.records]);
+  const gets = http.gets;
+  const malformed = native(f.ctx, "session.execution.succeeded", 1);
+  malformed.durable.aggregateID = "PRIVATE_FOREIGN_AGGREGATE";
+  malformed.data.privateText = "PRIVATE_EVENT_TEXT";
+  // Iterator return acknowledges push before the source catch; disposal follows its diagnostic.
+  await f.stream.push(malformed);
+  await automaticClose;
+  assert.equal(f.stream.closed, true);
+  await source.close();
+  assert.equal(disposed, 1);
+  assert.deepEqual(diagnostics, ["event_stream_or_storage_unavailable"]);
+  assert.deepEqual(lookups, []); assert.deepEqual(f.reads, []); assert.deepEqual(http.events, []);
+  assert.equal(http.posts, 1); assert.equal(http.gets, gets);
+  assert.deepEqual([...f.ctx.storage.records], before);
+  await canBind(f.ctx.options.providerPort);
 });
 
 test("new execution sends cleanup event while a native final read is still pending", async t => {
@@ -202,13 +527,14 @@ test("new execution sends cleanup event while a native final read is still pendi
   let began;
   const gate = new Promise(resolve => { release = resolve; });
   const reading = new Promise(resolve => { began = resolve; });
-  const f = await context(http, { session: { message: { async get(input, requestOptions) {
+  const f = await context(http);
+  f.readMessage = async (input, requestOptions) => {
     began();
     await Promise.race([gate, new Promise((_, reject) => {
       requestOptions.signal.addEventListener("abort", () => reject(new Error("Fixture aborted")), { once: true });
     })]);
     return { id: input.messageID, type: "assistant", finish: "stop", time: { created: 1, completed: 2 }, content: [{ type: "text", text: "Late fixture final" }] };
-  } } } });
+  };
   const { source } = await start(t, f);
   await execution(f); await reading;
   await f.stream.push(native(f.ctx, "session.execution.started", 5));
@@ -259,32 +585,32 @@ test("rapid consecutive executions drain all pending reads and leave only the ne
   assert.equal((await source.status()).pendingEvents, 0);
 });
 
-test("401 during event publication stops the source instead of auto-enrolling", async t => {
+test("401 during policy refresh stops the source before final reads instead of auto-enrolling", async t => {
   const http = await core(t);
   const f = await context(http);
   const { source, diagnostics } = await start(t, f);
   http.revoked = true;
-  await execution(f); await source.idle();
+  await f.stream.push(native(f.ctx,"session.execution.started",1)); await source.idle();
   await source.close();
   assert.equal(f.stream.closed, true);
   assert.equal(http.posts, 1);
   assert.ok(diagnostics.includes("revoked"));
-  assert.equal((await source.status()).pendingEvents, 1);
+  assert.equal((await source.status()).pendingEvents, 0); assert.equal(f.reads.length,0);
 });
 
-test("lost registration receipt is not retried on plugin reload and queued completion is retained", async t => {
+test("lost registration receipt is not retried; inherited completion cannot read without an authenticated policy", async t => {
   const http = await core(t); http.loseRegistration = true;
   const f = await context(http);
   const first = await start(t, f);
   await execution(f); await first.source.idle();
-  assert.equal((await first.source.status()).pendingEvents, 1);
+  assert.equal((await first.source.status()).pendingEvents, 0); assert.equal(f.reads.length,0);
   await first.source.close();
   http.loseRegistration = false;
   const reloaded = await context(http, { options: f.ctx.options, storage: f.ctx.storage });
   const second = await start(t, reloaded, first.secrets);
   assert.equal(http.posts, 1); assert.equal(http.events.length, 0);
   assert.ok(second.diagnostics.includes("registration_unknown"));
-  assert.equal((await second.source.status()).pendingEvents, 1);
+  assert.equal((await second.source.status()).pendingEvents, 0);
 });
 
 test("busy provider port is not taken over and does not create another registration or token", async t => {
@@ -303,6 +629,9 @@ test("invalid selection or unverified version cannot initialize an enabled plugi
   const http = await core(t);
   const valid = await context(http);
   for (const change of [{ app: { version: "2.2.8" } }, { options: { enabled: true, sessions: [] } },
+    { options: { ...valid.ctx.options, sessions: ["not_a_session"] } },
+    { options: { ...valid.ctx.options, sessions: ["ses_one", "ses_one"] } },
+    { options: { ...valid.ctx.options, unknownWatchOption: true } },
     { options: { ...valid.ctx.options, retryIntervalMs: 2147483648 } },
     { options: { ...valid.ctx.options, retryIntervalMs: 0 } }]) {
     const f = await context(http, change);
@@ -319,4 +648,158 @@ test("secret-store initialization failure releases the reserved port without net
   await assert.rejects(() => startCompletionSource(f.ctx, { openSecrets: async () => { throw new Error("Store unavailable"); } }));
   assert.equal(http.posts, 0);
   await canBind(f.ctx.options.providerPort);
+});
+
+test("public setup child policy uses authenticated reader before text and again before publication", async t => {
+  const http = await core(t); http.policy = { includeChildSessions: true, enabledSinceMillis: 1 };
+  const f = await context(http);
+  f.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, f.ctx.location, "project_one", { parentID: "ses_nested_parent" });
+  const read = f.readMessage;
+  f.readMessage = async (...args) => {
+    assert.ok(http.gets >= 1); assert.equal(http.events.length, 0);
+    return read(...args);
+  };
+  const { source } = await start(t, f);
+  await execution(f); await source.idle();
+  assert.equal(http.posts, 1); assert.ok(http.gets >= 2);
+  assert.equal(http.events.length, 1); assert.equal(f.reads.length, 1);
+  assert.ok(!JSON.stringify([...f.ctx.storage.records]).includes(http.token));
+  assert.ok(!Object.hasOwn(http.events[0], "completedAtMillis"));
+});
+
+test("public setup OFF after final read prevents active POST; reenable fresh cutoff suppresses queued history", async t => {
+  const http = await core(t); http.policy = { includeChildSessions: true, enabledSinceMillis: 1 };
+  const f = await context(http);
+  f.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, f.ctx.location, "project_one", { parentID: "ses_parent" });
+  const read = f.readMessage;
+  f.readMessage = async (...args) => {
+    http.policy = { includeChildSessions: false, enabledSinceMillis: null };
+    return read(...args);
+  };
+  const first = await start(t, f); await execution(f); await first.source.idle();
+  assert.equal(http.events.length, 0); assert.equal((await first.source.status()).pendingEvents, 1);
+  const saved = [...f.ctx.storage.records].find(([key]) => key.endsWith("/completion"))[1].outbox[0].event;
+  await first.source.close();
+  http.policy = { includeChildSessions: true, enabledSinceMillis: 2 };
+  const reloaded = await context(http, { options: f.ctx.options, storage: f.ctx.storage });
+  reloaded.ctx.session.get = f.ctx.session.get;
+  const second = await start(t, reloaded, first.secrets);
+  assert.equal(http.events.length, 0); assert.equal(reloaded.reads.length, 0);
+  const item = [...f.ctx.storage.records].find(([key]) => key.endsWith("/completion"))[1].outbox[0];
+  assert.equal(item.suppressed, true); assert.deepEqual(item.event, saved);
+  assert.equal((await second.source.status()).pendingEvents, 1); assert.equal(http.posts, 1);
+});
+
+test("public setup actual policy OFF, missing old-server fields, wrong ID and inconsistent fields fail closed", async t => {
+  for (const policy of [{ includeChildSessions: false, enabledSinceMillis: null }, {},
+    { id: 2, includeChildSessions: true, enabledSinceMillis: 1 }, { includeChildSessions: true, enabledSinceMillis: null },
+    { includeChildSessions: false, enabledSinceMillis: 1 }]) {
+    const http = await core(t); http.policy = policy;
+    const f = await context(http);
+    f.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, f.ctx.location, "project_one", { parentID: "ses_parent" });
+    const { source } = await start(t, f);
+    await execution(f); await source.idle();
+    assert.equal(f.reads.length, 0); assert.equal(http.events.length, 0);
+    assert.equal((await source.status()).pendingReads, 1); assert.equal(http.posts, 1);
+    await source.close();
+  }
+});
+
+test("public setup child policy revocation closes source, never registers again", async t => {
+  const http = await core(t);
+  const f = await context(http);
+  f.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, f.ctx.location, "project_one", { parentID: "ses_parent" });
+  const { source, diagnostics } = await start(t, f);
+  http.policyStatus = 401;
+  await execution(f); await source.idle(); await source.close();
+  assert.equal(f.stream.closed, true); assert.ok(diagnostics.includes("revoked"));
+  assert.equal(http.posts, 1); assert.equal(http.events.length, 0); assert.equal(f.reads.length, 0);
+  assert.equal((await source.status()).pendingReads, 1);
+});
+
+test("public setup child policy disconnect retains read; later native event uses fresh cutoff, no history release", async t => {
+  const http = await core(t); http.policyDisconnect = true;
+  const f = await context(http);
+  f.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, f.ctx.location, "project_one", { parentID: "ses_parent" });
+  const { source } = await start(t, f);
+  await execution(f); await source.idle();
+  assert.equal((await source.status()).pendingReads, 1); assert.equal(f.reads.length, 0);
+  http.policyDisconnect = false; http.policy = { includeChildSessions: true, enabledSinceMillis: 2 };
+  await f.stream.push(native(f.ctx, "session.step.ended", 5, { assistantMessageID: "msg_fresh", finish: "stop" }));
+  await source.idle();
+  // Only actual continuation authorizes this obsolete; the old final is never active.
+  assert.ok(http.events.every(event => event.state === "obsolete"));
+  assert.equal((await source.status()).pendingReads, 0);
+  assert.equal(http.posts, 1);
+});
+
+test("public setup child policy timeout is bounded, roots remain publishable without policy", { timeout: 15000 }, async t => {
+  const http = await core(t); http.policyHang = true;
+  const f = await context(http); f.ctx.options.sessions.push("ses_root");
+  f.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, f.ctx.location, "project_one",
+    sessionID === "ses_one" ? { parentID: "ses_parent" } : {});
+  const { source } = await start(t, f);
+  await execution(f);
+  for (const [type, seq, data] of [["session.step.ended", 1, { assistantMessageID: "msg_root", finish: "stop" }],
+    ["session.execution.succeeded", 2, {}]]) {
+    const event = native(f.ctx, type, seq, data);
+    event.id = `evt_root_${seq}`; event.data.sessionID = "ses_root"; event.durable.aggregateID = "ses_root";
+    await f.stream.push(event);
+  }
+  await source.idle();
+  assert.deepEqual(f.reads.map(item => item.sessionID), ["ses_root"]);
+  assert.deepEqual(http.events.map(event => event.sourceRef.sessionId), ["ses_root"]);
+  assert.equal((await source.status()).pendingReads, 1); assert.equal(http.posts, 1);
+});
+
+test("public setup closes an in-progress policy HTTP request without reading child text", async t => {
+  const http = await core(t); http.policyHang = true;
+  const f = await context(http);
+  f.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, f.ctx.location, "project_one", { parentID: "ses_parent" });
+  let began;
+  const started = new Promise(resolve => { began = resolve; });
+  http.beforePolicy = async () => { began(); };
+  const { source } = await start(t, f);
+  await execution(f); await started;
+  await source.close();
+  assert.equal(f.reads.length, 0); assert.equal(http.events.length, 0); assert.equal(f.stream.closed, true);
+  assert.equal((await source.status()).pendingReads, 1);
+});
+
+test("public fresh enrollment retries restored child read without timer or new native event", async t => {
+  const http = await core(t);
+  const f = await context(http);
+  f.ctx.session.get = async () => { throw new Error("offline"); };
+  const first = await start(t, f); await execution(f); await first.source.idle(); await first.source.close();
+  // Simulate a distinct fresh installation retaining only this bound source snapshot,
+  // not a lost-token recovery: new in-memory vault and no registration state/secret.
+  const sourceEntry = [...f.ctx.storage.records].find(([key]) => key.endsWith("/completion"));
+  const storage = memory(); await storage.set(...sourceEntry);
+  const reloaded = await context(http, { options: f.ctx.options, storage });
+  reloaded.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, reloaded.ctx.location, "project_one", { parentID: "ses_parent" });
+  http.policy = { includeChildSessions: true, enabledSinceMillis: 1 };
+  const second = await start(t, reloaded);
+  assert.equal(http.posts, 2); assert.equal(http.events.length, 1);
+  assert.equal(reloaded.reads.length, 1); assert.equal((await second.source.status()).pendingReads, 0);
+});
+
+test("enabled source permits absent/empty seed and owns watch RPC registration disposal", async t => {
+  for (const sessions of [undefined, []]) {
+    const http = await core(t), f = await context(http), secrets = vault();
+    http.completionPolicy={enabled:false,revision:0,enabledSinceMillis:null};
+    f.ctx.options.sessions = sessions;
+    let handlers, disposed = 0;
+    const source = await startCompletionSource(f.ctx, { openSecrets: secrets.openSecrets, registerWatch: async methods => {
+      handlers = methods; return { async dispose() { disposed++; } };
+    } });
+    t.after(() => source.close()); await source.idle();
+    assert.equal((await handlers.getWatch({ sessionID: "ses_one" })).enabled, false);
+    await execution(f); await source.idle(); assert.equal(http.events.length, 0);
+    const ack = await handlers.setWatch({ sessionID: "ses_one", enabled: true, expectedRevision: 0 });
+    assert.equal(ack.revision, 1); assert.ok(ack.enabledSinceMillis > 0);
+    await source.idle(); await source.close(); await source.close();
+    assert.equal(disposed, 1); assert.equal(f.stream.closed, true); await canBind(f.ctx.options.providerPort);
+    await assert.rejects(() => handlers.setWatch({ sessionID: "ses_one", enabled: false, expectedRevision: 1 }));
+    assert.equal(http.posts, 1);
+  }
 });

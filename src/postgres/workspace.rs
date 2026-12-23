@@ -1,12 +1,44 @@
 use super::PostgresInbox;
 use crate::service::{
     ServiceError,
-    workspace::{WorkspaceEntry, WorkspacePage, WorkspaceQuery, WorkspaceRepository},
+    workspace::{
+        WorkspaceEntry, WorkspacePage, WorkspaceQuery, WorkspaceReadReceipt, WorkspaceRepository,
+    },
 };
 use serde_json::Value;
 use sqlx::Row;
 
 impl WorkspaceRepository for PostgresInbox {
+    async fn workspace_mark_read(&self, id: i64) -> Result<WorkspaceReadReceipt, ServiceError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| ServiceError::Unavailable)?;
+        let previous: Option<i64> = sqlx::query_scalar(
+            "SELECT read_at_millis FROM ainbox.notifications WHERE id=$1 FOR NO KEY UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| ServiceError::Unavailable)?
+        .ok_or(ServiceError::NotFound)?;
+        let read_at_millis = match previous {
+            Some(timestamp) => timestamp,
+            None => {
+                let timestamp = sqlx::query_scalar("UPDATE ainbox.notifications SET read_at_millis=floor(extract(epoch FROM clock_timestamp()) * 1000)::BIGINT WHERE id=$1 RETURNING read_at_millis")
+                    .bind(id).fetch_one(&mut *tx).await.map_err(|_| ServiceError::Unavailable)?;
+                super::delivery::enqueue_cleanup(&mut tx, id, false).await?;
+                timestamp
+            }
+        };
+        tx.commit().await.map_err(|_| ServiceError::Unavailable)?;
+        Ok(WorkspaceReadReceipt {
+            id: format!("n:{id}"),
+            read_at_millis,
+        })
+    }
+
     async fn workspace(&self, query: &WorkspaceQuery) -> Result<WorkspacePage, ServiceError> {
         let (bucket, before, limit) = query.bounds()?;
         // Native questions have no creation timestamp. Keep them as an explicit group
@@ -16,7 +48,7 @@ impl WorkspaceRepository for PostgresInbox {
                 SELECT 1 AS bucket, i.id, i.kind,
                     CASE WHEN i.answered THEN 'answered' WHEN i.active THEN 'pending' ELSE 'closed' END AS status,
                     'OpenCode'::text AS source, i.session_id, NULL::bigint AS created_at_millis,
-                    i.payload AS message, NULL::text AS title
+                    i.payload AS message, NULL::text AS title, NULL::bigint AS read_at_millis
                 FROM ainbox.interactions i WHERE ($1 OR (i.active AND NOT i.answered))
                 UNION ALL
                 SELECT 0 AS bucket, n.id,
@@ -24,7 +56,7 @@ impl WorkspaceRepository for PostgresInbox {
                          WHEN n.completion_message_id IS NOT NULL THEN 'completion' ELSE 'notification' END AS kind,
                     CASE WHEN n.superseded_at_millis IS NOT NULL THEN 'closed'
                          ELSE COALESCE(t.status, c.status, CASE WHEN n.read_at_millis IS NULL THEN 'unread' ELSE 'read' END) END AS status,
-                    p.name AS source, n.session_id, n.created_at_millis, n.message, n.title
+                    p.name AS source, n.session_id, n.created_at_millis, n.message, n.title, n.read_at_millis
                 FROM ainbox.notifications n JOIN ainbox.consumers p ON p.id=n.publisher_id
                 LEFT JOIN ainbox.text_requests t ON t.notification_id=n.id
                 LEFT JOIN ainbox.choice_requests c ON c.notification_id=n.id
@@ -89,6 +121,9 @@ impl WorkspaceRepository for PostgresInbox {
                         .map_err(|_| ServiceError::Unavailable)?,
                     created_at_millis: row
                         .try_get("created_at_millis")
+                        .map_err(|_| ServiceError::Unavailable)?,
+                    read_at_millis: row
+                        .try_get("read_at_millis")
                         .map_err(|_| ServiceError::Unavailable)?,
                 })
             })

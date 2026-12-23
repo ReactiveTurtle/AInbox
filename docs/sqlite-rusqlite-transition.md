@@ -3,11 +3,11 @@
 ## Решение пользователя и статус
 
 14.12 пользователь согласовал rusqlite + tokio-rusqlite, с отдельной сборкой
-старого PostgreSQL/SQLx режима. Это целевой путь, не уже законченная замена.
-Корневые Cargo.toml/Cargo.lock и SqliteInbox **ещё используют SQLx**. Работающий
-сервис, его PostgreSQL/Telegram/poller и данные не переключались.
+старого PostgreSQL/SQLx режима. Root SQLite core и SqliteInbox используют native
+adapter; SQLx оставлен за feature `legacy-postgres`. Работающий сервис, его
+PostgreSQL/Telegram/poller и данные не переключались; перенос всего приложения не завершён.
 
-Причина выбора: текущий parking_lot_core приходит транзитивно через
+В прежнем graph parking_lot_core приходил транзитивно через
 SQLx → futures-intrusive → parking_lot. Его нельзя убрать прямой заменой
 parking_lot в Cargo.toml. Исходный Kaspersky детект не объявлен false positive;
 защита/исключения/toolchain flags не менялись и прежний flagged PE не запускался.
@@ -17,7 +17,25 @@ parking_lot в Cargo.toml. Исходный Kaspersky детект не объя
 links SQLite зависимость, несовместимую с временно сохраняемым SQLx. Tokio wrapper
 использует готовый DB worker thread, не собственный thread/queue framework AInbox.
 
-## Реально выполненная Rust-проверка
+## Проверки root core
+
+Default graph для проверенного Windows host содержит 163 packages без SQLx,
+futures-intrusive, parking_lot и parking_lot_core. Сохранены 293 исходные записи
+package/version/checksum lock и добавлены только 8 согласованных записей. Native
+adapter подключает существующие SQL assets и SHA384-историю SQLx migrations.
+
+Owned fmt, Clippy, native tests и build завершились с exit 0: 154 PASS, 0 FAIL,
+5 ignored. Два opt-in UI-теста дополнительно прошли по одному отдельно. Общий
+`cargo fmt --all -- --check` и итог проверки — exit 1 из-за семи прежних legacy
+файлов (BSR-b9a53097b1857e18897e0fa5712b7bd2); это не ошибка native compile.
+Legacy graph/build/runtime не проверялись.
+
+Копия executable прошла core HTTP/restart с SQLite рядом с exe. Проверка UI и её
+границы описаны в [core API](core-api.md). Прежняя AV-цепочка остаётся неразрешённой:
+отсутствие её в native graph не доказывает безопасность старого PE и не объясняет
+причину детекта. Защита не ослаблялась.
+
+## Предшествующая изолированная Rust-проверка
 
 Сохранённый изолированный Cargo fixture:
 `.agent-work/tasks/integration-model/rusqlite-probe/`.
@@ -39,7 +57,7 @@ links SQLite зависимость, несовместимую с времен�
   cleanup проверочного target выполнен, прежний exe не заменялся.
 
 Эта проверка **не запускает HTTP AInbox, UI, delivery workers или legacy режим**.
-Root core/consumer Rust tests ещё не подтверждены. Отсутствие срабатывания в этом
+Результаты root core приведены выше. Отсутствие срабатывания в этом
 прогоне не является полным аудитом ОС/компилятора или гарантией будущих AV запусков.
 
 ## История миграций
@@ -69,15 +87,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:/Example Tools/boy-sc
 `-FormatOwned` форматирует только probe/migration module. Каждый прогон пишет свой
 receipt и собственные DB вне target; finally очищает artifacts/choices-target через
 существующий owning cleanup. Не использовать этот probe как разрешение запускать
-неперенесённый root/legacy SQLx build или обходить его прежний AV blocker.
+legacy SQLx build или обходить его прежний AV blocker.
 
-## Осталось до замены
+## Осталось за пределами проверенного core
 
-1. Перенести SqliteInbox/repository методы и все SQLite tests на native adapter.
-2. Подключить новый migration module, сохранить file/identity/WAL/rollback invariants.
-3. Изолировать SQLx/PostgreSQL за явным legacy feature, с сохранением старого кода
-   и без маскировки SQLite tests этим feature.
-4. Проверить default dependency graph, root fmt/Clippy/tests, реальный HTTP/core
-   restart и owner/consumer сценарии. Legacy runtime не заявлять проверенным.
-5. Только затем возвращаться к остальным gate установки; рабочие данные/активация
-   по-прежнему требуют отдельного решения пользователя.
+Legacy compilation/runtime, полный personal Inbox, Windows Credential flow и
+production install не подтверждены этой проверкой. Перенос рабочих данных и
+активация работающего экземпляра требуют отдельного решения пользователя.

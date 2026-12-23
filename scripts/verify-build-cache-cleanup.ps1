@@ -1,5 +1,15 @@
+param([switch]$WithoutFileHash)
 $ErrorActionPreference = 'Stop'
 if (-not $env:BOY_SCOUT_VERIFY_SESSION) { throw 'Use the shared invoke-verify.ps1 build/test lock.' }
+$windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+if (-not $WithoutFileHash) {
+    & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -WithoutFileHash
+    exit $LASTEXITCODE
+}
+if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1 -or $PSVersionTable.PSEdition -ne 'Desktop') {
+    throw 'Hash regression requires Windows PowerShell 5.1 Desktop.'
+}
+function global:Get-FileHash { throw 'Get-FileHash deliberately unavailable in cache fixture.' }
 . (Join-Path $PSScriptRoot 'ainbox-build-cache.ps1')
 $root = Join-Path $env:LOCALAPPDATA ('Temp\opencode\ainbox-cache-fixture-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory((Join-Path $root 'src')) | Out-Null
@@ -29,7 +39,25 @@ function Expect-CacheRefusal {
     try { & $Action } catch { $refused = $true }
     Assert-CacheTest $refused $Message
 }
+function Invoke-CacheFixtureScript {
+    param([string]$Path)
+    $escaped = $Path.Replace("'", "''")
+    & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -Command "function global:Get-FileHash { throw 'Get-FileHash deliberately unavailable in owning fixture.' }; & '$escaped'"
+    $global:LASTEXITCODE = $LASTEXITCODE
+}
 try {
+    Expect-CacheRefusal { Get-FileHash } 'Get-FileHash shadow was not active.'
+    $vector = Join-Path $root 'hash-vector[1].txt'
+    [IO.File]::WriteAllBytes($vector, [byte[]]@())
+    Assert-CacheTest ((Get-AInboxCacheFileHash -LiteralPath $vector) -ceq 'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855') 'Empty SHA256 known vector failed.'
+    [IO.File]::WriteAllBytes($vector, [Text.Encoding]::ASCII.GetBytes('abc'))
+    Assert-CacheTest ((Get-AInboxCacheFileHash -LiteralPath $vector) -ceq 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD') 'abc SHA256 known vector failed.'
+    $vectorLock = [IO.File]::Open($vector, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try { Expect-CacheRefusal { Get-AInboxCacheFileHash -LiteralPath $vector } 'Hash ignored an exclusive file lock.' }
+    finally { $vectorLock.Dispose() }
+    [IO.File]::Delete($vector)
+    Expect-CacheRefusal { Get-AInboxCacheFileHash -LiteralPath $vector } 'Hash accepted a missing file.'
+    Write-Host "PASS: Windows PowerShell $($PSVersionTable.PSVersion), Get-FileHash shadow, literal path, independent empty/abc SHA256 vectors and hash failures."
     & rustfmt --edition 2024 (Join-Path $root 'src\main.rs') (Join-Path $root 'src\lib.rs')
     if ($LASTEXITCODE) { throw 'Fixture formatting failed.' }
     $formattedMain = [IO.File]::ReadAllText((Join-Path $root 'src\main.rs'))
@@ -39,7 +67,7 @@ try {
     & cargo build --offline --manifest-path (Join-Path $root 'Cargo.toml') --target-dir $target
     if ($LASTEXITCODE) { throw 'Disposable Cargo fixture build failed.' }
     $ready = Join-Path $target 'debug\ainbox.exe'
-    $hash = (Get-FileHash -LiteralPath $ready -Algorithm SHA256).Hash
+    $hash = Get-AInboxCacheFileHash -LiteralPath $ready
     $receipt = Join-Path $target 'verification\result.json'
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($receipt)) | Out-Null
     [IO.File]::WriteAllText($receipt, 'durable verification result')
@@ -80,7 +108,7 @@ try {
     # Actual cargo clean, not a deletion mock; preserve the executable by hash.
     Clear-AInboxBuildCache -ProjectRoot $root -Name choices-target
     Assert-CacheTest (-not (Test-Path -LiteralPath (Join-Path $target 'debug\deps'))) 'Dependencies remained after cleanup.'
-    Assert-CacheTest ((Get-FileHash -LiteralPath $ready -Algorithm SHA256).Hash -eq $hash) 'Ready executable changed.'
+    Assert-CacheTest ((Get-AInboxCacheFileHash -LiteralPath $ready) -eq $hash) 'Ready executable changed.'
     Assert-CacheTest ([IO.File]::ReadAllText($receipt) -eq 'durable verification result') 'Verification receipt changed.'
     Assert-CacheTest ([IO.File]::ReadAllText((Join-Path $mainTarget 'service.db')) -eq 'runtime sentinel') 'Runtime target changed.'
     $result = & $ready
@@ -92,14 +120,14 @@ try {
     $env:CARGO_BUILD_BUILD_DIR = $null
     $fixturePolicy = Join-Path $root 'scripts\build-cache-policy.json'
     [IO.File]::WriteAllText($fixturePolicy, '{"enabled":false,"activatedAt":null}', $encoding)
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\verify-external-permissions.ps1')
+    Invoke-CacheFixtureScript -Path (Join-Path $root 'scripts\verify-external-permissions.ps1')
     Assert-CacheTest ($LASTEXITCODE -eq 0) 'Disabled cleanup changed verification success.'
     Assert-CacheTest (Test-Path -LiteralPath (Join-Path $root 'artifacts\native-permission-target\debug\deps')) 'Disabled policy still deleted cache files.'
     Enable-AInboxPostCheckCleanup -ProjectRoot $root
     $activated = [IO.File]::ReadAllText($fixturePolicy) | ConvertFrom-Json
     Assert-CacheTest ($activated.enabled -eq $true -and $activated.activatedAt) 'Atomic activation was not persisted.'
     Enable-AInboxPostCheckCleanup -ProjectRoot $root
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\verify-external-permissions.ps1')
+    Invoke-CacheFixtureScript -Path (Join-Path $root 'scripts\verify-external-permissions.ps1')
     Assert-CacheTest ($LASTEXITCODE -eq 0) 'Owning verification hook failed.'
     Assert-CacheTest (-not (Test-Path -LiteralPath (Join-Path $root 'artifacts\native-permission-target\debug\deps'))) 'Success hook did not clean dependencies.'
     # A failed check also cleans, but must keep its nonzero exit code.
@@ -109,8 +137,9 @@ try {
     $env:CARGO_BUILD_BUILD_DIR = $null
     Assert-CacheTest (Test-Path -LiteralPath (Join-Path $target 'debug\deps')) 'Failure-hook setup did not create cache files.'
     [IO.File]::WriteAllText((Join-Path $root 'src\main.rs'), 'fn main(){println!("bad formatting");}', $encoding)
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\verify-choices.ps1')
+    Invoke-CacheFixtureScript -Path (Join-Path $root 'scripts\verify-choices.ps1')
     Assert-CacheTest ($LASTEXITCODE -ne 0) 'Cleanup concealed verification failure.'
+    Write-Host "PASS: failed owning hook retained exit $LASTEXITCODE."
     Assert-CacheTest (-not (Test-Path -LiteralPath (Join-Path $target 'debug\deps'))) 'Failure hook did not clean dependencies.'
     [IO.File]::WriteAllText((Join-Path $root 'src\main.rs'), $formattedMain, $encoding)
     $global:LASTEXITCODE = 0

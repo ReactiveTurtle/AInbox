@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.mjs" },
+  "exports": { ".": "./src/index.mjs", "./tui": "./src/tui.tsx" },
   "engines": { "node": ">=24" },
   "scripts": {
     "test": "node --test",

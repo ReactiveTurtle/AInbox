@@ -1,4 +1,5 @@
 //! Opt-in, one model call in a newly owned TodoGraph fixture; no Telegram worker.
+#![cfg(feature = "legacy-postgres")]
 use ainbox::{
     opencode::OpenCodeClient,
     postgres::PostgresInbox,

@@ -33,7 +33,10 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $package 'src') | Out-Null
     foreach ($file in @('package.json', 'package-lock.json', 'src/index.mjs', 'src/completion-bridge.mjs',
         'src/completion-source.mjs', 'src/event-publisher.mjs', 'src/provider-http.mjs',
-        'src/registration.mjs', 'src/secret-store.mjs')) {
+        'src/registration.mjs', 'src/secret-store.mjs', 'src/watch-rpc.mjs',
+        'src/watch-contract.mjs', 'src/watch-controller.mjs', 'src/tui.tsx',
+        'src/initialization-diagnostic.mjs', 'src/action-bridge.mjs', 'src/action-provider.mjs',
+        'src/native-new-task.mjs')) {
         [IO.File]::Copy((Join-Path $source $file), (Join-Path $package $file))
     }
 

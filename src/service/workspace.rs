@@ -1,11 +1,11 @@
-//! Local owner's read-only workspace. Consumer keys/rights are never exposed to the browser.
+//! Local owner's workspace. Consumer keys/rights are never exposed to the browser.
 use std::{future::Future, sync::Arc};
 
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::HeaderMap,
-    routing::get,
+    routing::{get, put},
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,15 @@ pub struct WorkspaceEntry {
     pub message: String,
     pub session_id: Option<String>,
     pub created_at_millis: Option<i64>,
+    #[serde(default)]
+    pub read_at_millis: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceReadReceipt {
+    pub id: String,
+    pub read_at_millis: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,6 +79,11 @@ impl WorkspaceQuery {
 }
 
 pub trait WorkspaceRepository: Send + Sync {
+    fn workspace_mark_read(
+        &self,
+        id: i64,
+    ) -> impl Future<Output = Result<WorkspaceReadReceipt, ServiceError>> + Send;
+
     fn workspace(
         &self,
         query: &WorkspaceQuery,
@@ -87,6 +101,7 @@ pub fn routes<R: WorkspaceRepository + 'static, S: SecretStore + 'static>(
 ) -> Router {
     Router::new()
         .route("/admin/inbox", get(list::<R, S>))
+        .route("/admin/inbox/{id}/read", put(mark_read::<R, S>))
         .layer(axum::middleware::map_response(
             crate::service::http::no_store,
         ))
@@ -101,4 +116,18 @@ async fn list<R: WorkspaceRepository + 'static, S: SecretStore + 'static>(
     app.admin.authorize(&headers, false)?;
     query.bounds()?;
     Ok(Json(app.repository.workspace(&query).await?))
+}
+
+async fn mark_read<R: WorkspaceRepository + 'static, S: SecretStore + 'static>(
+    State(app): State<Arc<Workspace<R, S>>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<WorkspaceReadReceipt>, ServiceError> {
+    app.admin.authorize(&headers, true)?;
+    let number = id
+        .strip_prefix("n:")
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|number| *number > 0 && id == format!("n:{number}"))
+        .ok_or(ServiceError::NotFound)?;
+    Ok(Json(app.repository.workspace_mark_read(number).await?))
 }

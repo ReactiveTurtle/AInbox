@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { createCompletionBridge, CompletionBridgeError } from "../src/completion-bridge.mjs";
 import { createEventPublisher, EventPublishError } from "../src/event-publisher.mjs";
 import { fileStorage } from "./fixtures/completion-storage.mjs";
+import { sessionInfo } from "./fixtures/session-info.mjs";
 
 const directory = resolve("artifacts/completion-selected");
 const location = { directory, workspaceID: "workspace_one", project: { id: "project_one" } };
@@ -36,7 +37,9 @@ function fixture(override = {}) {
   const storage = override.storage ?? memory();
   const reads = [];
   const getMessage = override.getMessage ?? (async args => { reads.push(args); return message(args.messageID); });
-  const source = createCompletionBridge({ ...options, ...override, storage, getMessage });
+  const source = createCompletionBridge({ ...options,
+    getCompletionPolicy: async () => ({ enabled: true, revision: 0, enabledSinceMillis: 0 }),
+    getSession: async ({ sessionID }) => sessionInfo(sessionID, location), ...override, storage, getMessage });
   return { source, storage, reads };
 }
 async function complete(source, sessionID = "ses_one", offset = 0, messageID = "msg_final") {
@@ -46,6 +49,89 @@ async function complete(source, sessionID = "ses_one", offset = 0, messageID = "
   await source.observe(native("session.execution.succeeded", offset + 4, sessionID));
 }
 const receipt = event => ({ externalId: event.externalId, state: event.state, changed: true });
+
+test("selected children (including nested parents) never read or publish; parallel root forks still complete", async () => {
+  const lookups = [];
+  const f = fixture({ sessionIDs: ["ses_one", "ses_two", "ses_nested"], getSession: async ({ sessionID }) => {
+    lookups.push(sessionID);
+    return sessionInfo(sessionID, location, "project_one", sessionID === "ses_one"
+      ? { fork: { sessionID: "ses_origin", boundary: { type: "fixture" } } }
+      : { parentID: sessionID === "ses_two" ? "ses_one" : "ses_two" });
+  } });
+  await Promise.all([complete(f.source), complete(f.source, "ses_two"), complete(f.source, "ses_nested"), complete(f.source, "ses_unselected")]);
+  await f.source.resolvePending();
+  const sent = [];
+  await f.source.flush(async event => { sent.push(event); return receipt(event); });
+  assert.deepEqual(f.reads, [{ sessionID: "ses_one", messageID: "msg_final" }]);
+  assert.deepEqual(sent.map(e => e.sourceRef.sessionId), ["ses_one"]);
+  assert.ok(lookups.includes("ses_unselected")); // Default inherit discovers only verified live events.
+  assert.equal((await f.source.status()).pendingReads, 3);
+});
+
+test("unknown, malformed and misaddressed metadata fails closed and retries without poisoning other roots", async () => {
+  for (const bad of [undefined, null, {}, { id: "ses_one" }, { data: sessionInfo("ses_one", location) },
+    sessionInfo("ses_other", location), sessionInfo("ses_one", location, "other"),
+    sessionInfo("ses_one", { directory: resolve("artifacts/foreign"), workspaceID: "workspace_one" }),
+    sessionInfo("ses_one", { ...location, workspaceID: "other" }),
+    ...[null, undefined, "", "bad", 1, {}].map(parentID => sessionInfo("ses_one", location, "project_one", { parentID })),
+    new Error("PRIVATE_METADATA_ERROR")]) {
+    let recover = false;
+    const f = fixture({ getSession: async ({ sessionID }) => {
+      if (sessionID === "ses_two" || recover) return sessionInfo(sessionID, location);
+      if (bad instanceof Error) throw bad;
+      return bad;
+    } });
+    await complete(f.source); await complete(f.source, "ses_two");
+    await f.source.resolvePending();
+    const sent = [];
+    await f.source.flush(async event => { sent.push(event); return receipt(event); });
+    assert.deepEqual(sent.map(e => e.sourceRef.sessionId), ["ses_two"]);
+    assert.equal((await f.source.status()).pendingReads, 1);
+    assert.ok(!JSON.stringify([...f.storage.data]).includes("PRIVATE_METADATA_ERROR"));
+    recover = true;
+    await f.source.resolvePending();
+    await f.source.flush(async event => { sent.push(event); return receipt(event); });
+    assert.deepEqual(sent.map(e => e.sourceRef.sessionId), ["ses_two", "ses_one"]);
+  }
+});
+
+test("restored child reads/active retained but genuine obsolete drains independently of policy", async () => {
+  const f = fixture();
+  await complete(f.source); await f.source.resolvePending();
+  await f.source.observe(native("session.execution.started", 5));
+  await complete(f.source, "ses_one", 5, "msg_restored");
+  await complete(f.source, "ses_two");
+  const saved = structuredClone(f.storage.data.get(options.stateKey));
+  const reloaded = fixture({ storage: f.storage, getSession: async ({ sessionID }) => sessionInfo(sessionID, location,
+    "project_one", sessionID === "ses_one" ? { parentID: "ses_parent" } : {}) });
+  await reloaded.source.resolvePending();
+  const sent = [];
+  const result = await reloaded.source.flush(async event => { sent.push(event); return receipt(event); });
+  assert.equal(result.blocked, true);
+  assert.deepEqual(sent.map(e => e.state === "obsolete" ? "obsolete" : e.sourceRef.sessionId), ["obsolete", "ses_two"]);
+  assert.deepEqual(reloaded.reads, [{ sessionID: "ses_two", messageID: "msg_final" }]);
+  const after = f.storage.data.get(options.stateKey);
+  assert.deepEqual(after.reads, saved.reads.filter(r => r.sessionID === "ses_one"));
+  assert.deepEqual(after.outbox, saved.outbox.filter(item => item.event.state === "active"));
+});
+
+test("unknown metadata retains old active outbox while allowing another root and later retries same ID", async () => {
+  const f = fixture();
+  await complete(f.source); await complete(f.source, "ses_two"); await f.source.resolvePending();
+  let recover = false;
+  const reloaded = fixture({ storage: f.storage, getSession: async ({ sessionID }) => {
+    if (sessionID === "ses_one" && !recover) throw new Error("private");
+    return sessionInfo(sessionID, location);
+  } });
+  const queued = f.storage.data.get(options.stateKey).outbox[0].event.externalId;
+  const sent = [];
+  const publish = async e => { sent.push(e); return receipt(e); };
+  assert.equal((await reloaded.source.flush(publish)).reason, "session_metadata_unavailable");
+  assert.deepEqual(sent.map(e => e.sourceRef.sessionId), ["ses_two"]);
+  recover = true;
+  assert.equal((await reloaded.source.flush(publish)).blocked, false);
+  assert.equal(sent[1].externalId, queued);
+});
 
 test("successful execution reads the exact observed message and stores only final text", async () => {
   const f = fixture({ getMessage: async () => message("msg_final", "  Exact\n😀  ") });
@@ -57,17 +143,19 @@ test("successful execution reads the exact observed message and stores only fina
   assert.equal(sent[0].message, "  Exact\n😀  ");
   assert.deepEqual(sent[0].sourceRef, { projectId: "project_one", sessionId: "ses_one", messageId: "msg_final" });
   assert.equal(sent[0].sourceRef.executionId, undefined);
+  assert.deepEqual(sent[0].completion, {});
+  assert.equal(sent[0].sessionTitle, "Session ses_one");
   const saved = JSON.stringify([...f.storage.data]);
   for (const secret of ["REASONING_SECRET", "TOOL_SECRET", "RAW_EVENT_SECRET"]) assert.ok(!saved.includes(secret));
 });
 
-test("unselected sessions and foreign/missing location or workspace are ignored without native reads", async () => {
+test("unselected sessions and foreign/malformed location or workspace are ignored without native reads", async () => {
   const f = fixture();
   const wrongSession = native("session.execution.succeeded", 1, "ses_other");
   const wrongDirectory = native("session.execution.succeeded", 1); wrongDirectory.location.directory = resolve("artifacts/other-location");
   const wrongWorkspace = native("session.execution.succeeded", 1); wrongWorkspace.location.workspaceID = "other";
-  const noLocation = native("session.execution.succeeded", 1); delete noLocation.location;
-  for (const event of [wrongSession, wrongDirectory, wrongWorkspace, noLocation]) {
+  const malformedLocation = native("session.execution.succeeded", 1); malformedLocation.location = {};
+  for (const event of [wrongSession, wrongDirectory, wrongWorkspace, malformedLocation]) {
     assert.deepEqual(await f.source.observe(event), { accepted: false });
   }
   await f.source.resolvePending();
@@ -162,6 +250,36 @@ test("slow native read does not delay source obsolescence; obsolete drains befor
   assert.equal(sent[0].externalId, sent[1].externalId);
 });
 
+test("continuation committed during active metadata lookup publishes obsolete before retained active", async () => {
+  let release, began;
+  const gate = new Promise(resolve => { release = resolve; });
+  const classifying = new Promise(resolve => { began = resolve; });
+  let pause = false, lookups = 0;
+  const f = fixture({ getSession: async ({ sessionID }) => {
+    lookups++;
+    if (pause) { pause = false; began(); await gate; }
+    return sessionInfo(sessionID, location);
+  } });
+  await complete(f.source); await f.source.resolvePending();
+  const active = structuredClone(f.storage.data.get(options.stateKey).outbox[0].event);
+  pause = true;
+  const sent = [];
+  const flushing = f.source.flush(async event => {
+    sent.push(event);
+    return { ...receipt(event), state: "obsolete" };
+  });
+  await classifying;
+  await f.source.observe(native("session.execution.started", 5));
+  assert.equal((await f.source.status()).pendingEvents, 2);
+  release();
+  assert.deepEqual(await flushing, { acknowledged: 2, blocked: false });
+  assert.deepEqual(sent.map(event => event.state), ["obsolete", "active"]);
+  assert.equal(sent[0].externalId, active.externalId);
+  assert.deepEqual(sent[1], active);
+  assert.equal(lookups, 4); // Read classification/title, paused active, retained active; obsolete needs no lookup.
+  assert.equal((await f.source.status()).pendingEvents, 0);
+});
+
 test("failed native reads survive reload and retry the same exact message only", async () => {
   const f = fixture({ getMessage: async () => { throw new Error("PRIVATE_NATIVE_ERROR"); } });
   await complete(f.source); await f.source.resolvePending();
@@ -200,13 +318,17 @@ test("empty final is not replaced; oversized/NUL finals are retained as explicit
   }
 });
 
-test("changed selection/connection and corrupted stored addresses fail closed before native reads", async () => {
+test("v2 selection changes are seed-only; foreign connection and corrupted stored addresses fail closed", async () => {
   const f = fixture(); await complete(f.source);
-  for (const change of [{ connectionKey: "other" }, { sessionIDs: ["ses_one"] }]) {
+  for (const change of [{ connectionKey: "other" }]) {
     const changed = fixture({ ...change, storage: f.storage });
     await assert.rejects(() => changed.source.resolvePending(), CompletionBridgeError);
     assert.equal(changed.reads.length, 0);
   }
+  const reseeded = fixture({ sessionIDs: ["ses_one", "ses_new"], storage: f.storage });
+  await reseeded.source.status();
+  assert.equal(f.storage.data.get(options.stateKey).sessions.ses_new, undefined);
+  assert.equal(reseeded.reads.length, 0);
   const saved = f.storage.data.get(options.stateKey); saved.reads[0].sessionID = "ses_unselected";
   await assert.rejects(() => f.source.resolvePending(), CompletionBridgeError);
   assert.equal(f.reads.length, 0);

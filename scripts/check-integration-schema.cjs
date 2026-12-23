@@ -10,7 +10,10 @@ if (!process.env.BOY_SCOUT_VERIFY_SESSION) throw new Error('Run through invoke-v
 const root = resolve(__dirname, '..');
 const names = ['202611240001_inbox.sql', '202612080001_inbox_requests.sql',
   '202612110001_integrations.sql', '202612110002_integration_events.sql', '202612130001_inbox_clients.sql',
-  '202612140001_inbox_client_creations.sql'];
+  '202612140001_inbox_client_creations.sql', '202612160001_integration_notification_policy.sql',
+  '202612170001_integration_questions.sql', '202612190001_owner_account.sql',
+  '202612220001_completion_presentation.sql', '202612220002_consumer_actions.sql',
+  '202612230001_completion_policy.sql'];
 const migrations = names.map(name => ({ name, sql: readFileSync(join(root, 'migrations/sqlite', name), 'utf8') }));
 const consumerQueryPath = 'src/sqlite/consumer_entries.sql';
 const consumerQuery = readFileSync(join(root, consumerQueryPath), 'utf8');

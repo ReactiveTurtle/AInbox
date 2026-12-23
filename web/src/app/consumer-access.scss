@@ -1,26 +1,12 @@
 :host {
   display: block;
 }
-.owner-shell {
-  max-width: 76rem;
-  margin: auto;
-  padding: 2rem clamp(1rem, 4vw, 3rem);
-}
-header,
-.list-heading,
-nav {
+.list-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
   flex-wrap: wrap;
-}
-header {
-  margin-bottom: 1rem;
-}
-nav {
-  justify-content: start;
-  margin: 1rem 0 2rem;
 }
 section,
 article,
@@ -29,6 +15,11 @@ footer {
 }
 .card {
   padding: 1.5rem;
+}
+.source-policies summary {
+  cursor: pointer;
+  margin: 1.5rem 0;
+  font-weight: 600;
 }
 .secret-card {
   border: 2px solid #51856d;

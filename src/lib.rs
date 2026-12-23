@@ -5,6 +5,7 @@ pub mod inbox;
 pub mod integrations;
 pub mod latest_reply;
 pub mod opencode;
+#[cfg(feature = "legacy-postgres")]
 pub mod postgres;
 pub mod screenshots;
 pub mod secrets;

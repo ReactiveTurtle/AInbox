@@ -4,9 +4,12 @@
   display: block;
 }
 .layout {
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
   display: grid;
   grid-template-columns: 15rem minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
 }
 .sidebar {
   background: #122f35;
@@ -14,6 +17,7 @@
   padding: 2rem 1.25rem;
   display: flex;
   flex-direction: column;
+  min-height: 0;
 }
 .brand {
   display: flex;
@@ -70,6 +74,9 @@ main {
   max-width: 84rem;
   padding: 2.5rem clamp(1.25rem, 4vw, 3.5rem);
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 .page-heading,
 .header-actions,
@@ -114,6 +121,16 @@ summary,
 }
 .access-card button {
   align-self: center;
+}
+.access-steps {
+  padding-left: 1.4rem;
+}
+.access-steps li + li {
+  margin-top: 0.75rem;
+}
+.channel-access {
+  margin-top: 1rem;
+  border-top: 1px solid #dce6df;
 }
 .access-icon {
   display: grid;
@@ -274,7 +291,8 @@ dd {
 }
 @media (max-width: 45rem) {
   .layout {
-    display: block;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
   .sidebar {
     padding: 1rem 1.25rem;

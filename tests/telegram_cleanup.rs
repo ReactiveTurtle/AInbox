@@ -1,4 +1,5 @@
 //! Isolated Bot API checks; PostgreSQL pipeline is explicitly opt-in. No real messages/model calls.
+#![cfg(feature = "legacy-postgres")]
 use ainbox::{
     inbox::NotificationDraft,
     postgres::PostgresInbox,

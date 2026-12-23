@@ -1,4 +1,5 @@
 //! Explicit opt-in only: point AINBOX_TEST_DATABASE_URL at a dedicated AInbox test database.
+#![cfg(feature = "legacy-postgres")]
 
 use ainbox::{
     inbox::{InboxEntry, InboxPage, NotificationDraft},

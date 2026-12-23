@@ -1,4 +1,5 @@
 //! Opt-in storage check. No Telegram/OpenCode/model calls or OS secrets.
+#![cfg(feature = "legacy-postgres")]
 use ainbox::{
     postgres::PostgresInbox,
     screenshots::{ScreenshotSource, ScreenshotState, ScreenshotTarget, attachment_reference},

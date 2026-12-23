@@ -17,6 +17,14 @@ const USAGE: &str = "Usage: ainbox <server-origin> <session-id>\n\
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
+    #[cfg(not(feature = "legacy-postgres"))]
+    if args.first().is_some_and(|command| command == "all") {
+        eprintln!(
+            "AInbox: all requires the explicit legacy-postgres build feature; no server was contacted"
+        );
+        return ExitCode::FAILURE;
+    }
+    #[cfg(feature = "legacy-postgres")]
     if args == ["all"] {
         let result: Result<(), ainbox::service::ServiceError> = async {
             let url = env::var("AINBOX_DATABASE_URL")
@@ -79,10 +87,12 @@ async fn main() -> ExitCode {
         println!("{USAGE}\n\n{}", ainbox::service::cli::USAGE);
         return ExitCode::SUCCESS;
     }
-    if args
-        .first()
-        .is_some_and(|command| matches!(command.as_str(), "serve" | "serve-core" | "key"))
-    {
+    if args.first().is_some_and(|command| {
+        matches!(
+            command.as_str(),
+            "serve" | "serve-core" | "key" | "link-telegram-control"
+        )
+    }) {
         return ainbox::service::cli::run(&args).await;
     }
     let (mode, server, session_id) = match args.as_slice() {

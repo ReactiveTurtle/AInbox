@@ -1,3 +1,4 @@
+#![cfg(feature = "legacy-postgres")]
 use ainbox::{
     inbox::{InboxPage, NotificationDraft},
     postgres::PostgresInbox,

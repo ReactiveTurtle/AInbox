@@ -1,4 +1,4 @@
-//! Explicit, local OS-user grant. Public HTTP cannot create grants.
+//! Password-mode owner sessions and separate legacy local OS-user grants.
 use crate::{
     secrets::SecretStore,
     service::{ServiceError, generate_token, token_hash},
@@ -104,6 +104,7 @@ pub struct LocalAdmin<S: SecretStore> {
     origin: String,
     sessions: Mutex<HashMap<Vec<u8>, i64>>,
     landing: &'static str,
+    password_mode: bool,
 }
 
 impl<S: SecretStore + 'static> LocalAdmin<S> {
@@ -114,11 +115,22 @@ impl<S: SecretStore + 'static> LocalAdmin<S> {
             origin,
             sessions: Mutex::new(HashMap::new()),
             landing: "/#telegram",
+            password_mode: false,
         })
+    }
+    /// Explicit core mode: opaque bearer sessions only, never legacy grants/cookies.
+    pub fn new_password(secrets: S, origin: String) -> Result<Self, ServiceError> {
+        let mut admin = Self::new(secrets, origin)?;
+        admin.password_mode = true;
+        admin.landing = "/#inbox";
+        Ok(admin)
+    }
+    pub(crate) fn is_password_mode(&self) -> bool {
+        self.password_mode
     }
     /// Only known local UI entrypoints; never a callback/redirect supplied by an HTTP client.
     pub fn with_landing(mut self, landing: &'static str) -> Result<Self, ServiceError> {
-        if !matches!(landing, "/#telegram" | "/?view=consumers") {
+        if !matches!(landing, "/#telegram" | "/#inbox" | "/?view=consumers") {
             return Err(ServiceError::Invalid("Unknown local admin landing page"));
         }
         self.landing = landing;
@@ -129,12 +141,39 @@ impl<S: SecretStore + 'static> LocalAdmin<S> {
             .route("/admin/unlock", post(unlock::<S>))
             .route("/admin/lock", post(lock::<S>))
             .layer(axum::extract::DefaultBodyLimit::max(4096))
+            .layer(axum::middleware::map_response(super::http::no_store))
             .with_state(self)
     }
     fn valid_host(&self, headers: &HeaderMap) -> bool {
         headers.get("host").and_then(|v| v.to_str().ok()) == Some(&self.origin[7..])
     }
     pub fn authorize(&self, headers: &HeaderMap, write: bool) -> Result<(), ServiceError> {
+        self.check_request(headers, write)?;
+        let token = self
+            .session_token(headers)
+            .ok_or(ServiceError::Unauthorized)?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| ServiceError::Unavailable)?;
+        sessions.retain(|_, expiry| *expiry > now());
+        if !sessions.contains_key(&token_hash(token)) {
+            return Err(ServiceError::Unauthorized);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_request(
+        &self,
+        headers: &HeaderMap,
+        write: bool,
+    ) -> Result<(), ServiceError> {
+        if ["host", "origin", "sec-fetch-site", "x-ainbox-admin"]
+            .iter()
+            .any(|name| headers.get_all(*name).iter().count() > 1)
+        {
+            return Err(ServiceError::Forbidden);
+        }
         if !self.valid_host(headers) {
             return Err(ServiceError::Forbidden);
         }
@@ -153,22 +192,54 @@ impl<S: SecretStore + 'static> LocalAdmin<S> {
         {
             return Err(ServiceError::Forbidden);
         }
-        let token = headers
+        Ok(())
+    }
+
+    fn session_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+        if self.password_mode {
+            return headers
+                .get("authorization")?
+                .to_str()
+                .ok()?
+                .strip_prefix("Bearer ")
+                .filter(|token| token.len() == 71);
+        }
+        headers
             .get("cookie")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| {
                 v.split(';')
                     .find_map(|c| c.trim().strip_prefix("ainbox_admin="))
             })
-            .ok_or(ServiceError::Unauthorized)?;
+    }
+
+    pub(crate) fn issue_password_session(&self) -> Result<(String, i64), ServiceError> {
+        if !self.password_mode {
+            return Err(ServiceError::Forbidden);
+        }
+        let token = generate_token()?;
+        let expires = now() + 12 * 60 * 60_000;
         let mut sessions = self
             .sessions
             .lock()
             .map_err(|_| ServiceError::Unavailable)?;
         sessions.retain(|_, expiry| *expiry > now());
-        if !sessions.contains_key(&token_hash(token)) {
-            return Err(ServiceError::Unauthorized);
+        if sessions.len() >= 32 {
+            return Err(ServiceError::Unavailable);
         }
+        sessions.insert(token_hash(&token), expires);
+        Ok((token, expires))
+    }
+
+    pub(crate) fn revoke_session(&self, headers: &HeaderMap) -> Result<(), ServiceError> {
+        self.authorize(headers, true)?;
+        let token = self
+            .session_token(headers)
+            .ok_or(ServiceError::Unauthorized)?;
+        self.sessions
+            .lock()
+            .map_err(|_| ServiceError::Unavailable)?
+            .remove(&token_hash(token));
         Ok(())
     }
 }
@@ -182,6 +253,9 @@ async fn unlock<S: SecretStore + 'static>(
     headers: HeaderMap,
     Form(form): Form<UnlockForm>,
 ) -> Result<Response, ServiceError> {
+    if admin.password_mode {
+        return Err(ServiceError::Forbidden);
+    }
     // A file:// form has Origin:null. Only this one-time endpoint accepts it.
     if !admin.valid_host(&headers)
         || headers.get("origin").and_then(|v| v.to_str().ok()) != Some("null")
@@ -227,6 +301,10 @@ async fn lock<S: SecretStore + 'static>(
     State(admin): State<Arc<LocalAdmin<S>>>,
     headers: HeaderMap,
 ) -> Result<Response, ServiceError> {
+    if admin.password_mode {
+        admin.revoke_session(&headers)?;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     admin.authorize(&headers, true)?;
     if let Some(token) = headers
         .get("cookie")
@@ -272,6 +350,42 @@ mod tests {
             self.0.lock().unwrap().remove(name);
             Ok(())
         }
+    }
+    #[test]
+    fn password_mode_sessions_expire_are_bounded_and_never_clear_other_sessions() {
+        let admin =
+            LocalAdmin::new_password(Memory::default(), "http://127.0.0.1:12345".into()).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "127.0.0.1:12345".parse().unwrap());
+        let (token, expires) = admin.issue_password_session().unwrap();
+        assert!((expires - now() - 12 * 60 * 60_000).abs() < 1000);
+        headers.insert("cookie", format!("ainbox_admin={token}").parse().unwrap());
+        assert_eq!(
+            admin.authorize(&headers, false),
+            Err(ServiceError::Unauthorized)
+        );
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        assert!(admin.authorize(&headers, false).is_ok());
+        for _ in 1..32 {
+            assert!(admin.issue_password_session().is_ok());
+        }
+        assert!(admin.issue_password_session().is_err());
+        assert!(
+            admin.authorize(&headers, false).is_ok(),
+            "Capacity must not revoke existing sessions"
+        );
+        admin
+            .sessions
+            .lock()
+            .unwrap()
+            .values_mut()
+            .for_each(|expiry| *expiry = now() - 1);
+        assert_eq!(
+            admin.authorize(&headers, false),
+            Err(ServiceError::Unauthorized)
+        );
+        assert!(admin.sessions.lock().unwrap().is_empty());
+        assert!(admin.issue_password_session().is_ok());
     }
     #[tokio::test]
     async fn only_one_time_local_file_grant_unlocks_and_cookie_does_not_bypass_csrf() {

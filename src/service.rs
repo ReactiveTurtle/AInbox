@@ -10,19 +10,29 @@ use crate::choices::{
 };
 use crate::inbox::{Consumer, InboxEntry, InboxPage, NotificationDraft, PublishedNotification};
 
+pub mod action_dispatch;
 pub mod admin;
 mod choices;
 pub mod cli;
+#[cfg(feature = "legacy-postgres")]
 pub mod completion_replies;
 pub mod consumer_admin;
 pub mod consumers;
 pub mod core;
 pub mod http;
+pub mod integration_admin;
 pub mod integrations;
 pub mod logging;
+#[cfg(feature = "legacy-postgres")]
 pub mod monitor;
+#[cfg(feature = "legacy-postgres")]
 pub mod native_permissions;
+pub mod owner_accounts;
+pub mod owner_auth;
+pub mod producer_actions;
+#[cfg(feature = "legacy-postgres")]
 pub mod telegram;
+pub mod telegram_control;
 mod text_requests;
 pub mod vk;
 pub mod workspace;

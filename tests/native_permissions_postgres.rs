@@ -1,4 +1,5 @@
 //! Authorized ainbox_test only. Native HTTP fixture, no model, Telegram or production sessions.
+#![cfg(feature = "legacy-postgres")]
 use ainbox::{
     opencode::OpenCodeClient,
     postgres::PostgresInbox,

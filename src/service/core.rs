@@ -1,4 +1,4 @@
-//! Independently runnable SQLite Inbox core. No native/source or channel workers are constructed.
+//! SQLite Inbox core with durable Producer action dispatch, not native collectors or channel workers.
 use crate::{
     service::{InboxService, ServiceError, http},
     sqlite::SqliteInbox,
@@ -45,20 +45,45 @@ pub async fn serve(address: SocketAddr) -> Result<(), ServiceError> {
         .map_err(|_| ServiceError::Unavailable)?;
     // Preserve other-loopback/IPv6 core API behavior; LocalAdmin remains exact IPv4 loopback.
     if bound.ip() == std::net::Ipv4Addr::LOCALHOST {
-        let admin = std::sync::Arc::new(
-            super::admin::LocalAdmin::new(
-                crate::secrets::WindowsSecrets,
-                format!("http://{bound}"),
-            )?
-            .with_landing("/?view=consumers")?,
-        );
-        app = app
-            .merge(admin.clone().routes())
-            .merge(super::consumer_admin::routes(repository.clone(), admin));
+        let origin = format!("http://{bound}");
+        app = app.merge(super::producer_actions::routes(
+            InboxService::new(repository.clone()),
+            crate::secrets::WindowsSecrets,
+            origin.clone(),
+        )?);
+        let bridge = super::telegram_control::link::load(
+            &executable,
+            origin.clone(),
+            &crate::secrets::WindowsSecrets,
+        )?;
+        app = app.merge(owner_routes_with_telegram(
+            repository.clone(),
+            crate::secrets::WindowsSecrets,
+            origin,
+            bridge,
+        )?);
     }
     if let Some(directory) = &ui_directory {
         app = http::with_ui(app, directory);
     }
+    let (dispatch_stop, dispatch_rx) = tokio::sync::watch::channel(false);
+    let dispatch_task = if bound.ip() == std::net::Ipv4Addr::LOCALHOST {
+        let dispatcher = super::action_dispatch::ActionDispatcher::new(
+            repository.clone(),
+            crate::secrets::WindowsSecrets,
+        )?;
+        Some(tokio::spawn(async move {
+            let result = dispatcher.run(dispatch_rx).await;
+            if result.is_err() {
+                crate::service_diagnostic!(
+                    "AInbox core: action dispatcher stopped with a storage failure"
+                );
+            }
+            result
+        }))
+    } else {
+        None
+    };
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async {
             loop {
@@ -70,8 +95,48 @@ pub async fn serve(address: SocketAddr) -> Result<(), ServiceError> {
         })
         .await
         .map_err(|_| ServiceError::Unavailable);
+    let _ = dispatch_stop.send(true);
+    if let Some(task) = dispatch_task
+        && task.await.is_err()
+    {
+        crate::service_diagnostic!("AInbox core: action dispatcher task failed");
+    }
     repository.close().await;
     result
+}
+
+/// The same SQLite owner surface used by serve-core and disposable HTTP tests.
+pub fn owner_routes<S: crate::secrets::SecretStore + 'static>(
+    repository: SqliteInbox,
+    secrets: S,
+    origin: String,
+) -> Result<axum::Router, ServiceError> {
+    let bridge = super::telegram_control::TelegramControl::unconfigured(origin.clone())?;
+    owner_routes_with_telegram(repository, secrets, origin, bridge)
+}
+
+/// Explicitly injected binding; fixtures never discover or read working credentials.
+pub fn owner_routes_with_telegram<S: crate::secrets::SecretStore + 'static>(
+    repository: SqliteInbox,
+    secrets: S,
+    origin: String,
+    bridge: super::telegram_control::TelegramControl,
+) -> Result<axum::Router, ServiceError> {
+    let admin = std::sync::Arc::new(super::admin::LocalAdmin::new_password(secrets, origin)?);
+    Ok(admin
+        .clone()
+        .routes()
+        .merge(super::owner_auth::routes(
+            repository.clone(),
+            admin.clone(),
+        )?)
+        .merge(super::consumer_admin::routes(
+            repository.clone(),
+            admin.clone(),
+        ))
+        .merge(super::workspace::routes(repository.clone(), admin.clone()))
+        .merge(super::integration_admin::routes(repository, admin.clone()))
+        .merge(super::telegram_control::routes(bridge, admin)))
 }
 
 fn database_path(executable: &Path) -> Result<PathBuf, ServiceError> {

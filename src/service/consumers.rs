@@ -1,9 +1,37 @@
 use std::future::Future;
 
 use super::{InboxRepository, InboxService, ServiceError, token_hash};
-use crate::consumers::{ConsumerInboxEntry, ConsumerInboxPage, InboxClient};
+use crate::consumers::{
+    ConsumerInboxEntry, ConsumerInboxPage, ConsumerRegistration, CreatedInboxClient, InboxClient,
+    InboxClientInfo,
+    actions::{ActionReceipt, ConsumerActionDraft, PublishedAction},
+};
 
 pub trait ConsumerRepository: InboxRepository {
+    fn consumer_action(
+        &self,
+        client: &InboxClient,
+        id: i64,
+        draft: ConsumerActionDraft,
+    ) -> impl Future<Output = Result<PublishedAction, ServiceError>> + Send;
+    fn consumer_action_receipt(
+        &self,
+        client: &InboxClient,
+        id: i64,
+        operation_id: &str,
+    ) -> impl Future<Output = Result<ActionReceipt, ServiceError>> + Send;
+    fn register_inbox_client(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Result<CreatedInboxClient, ServiceError>> + Send;
+    fn inbox_client_info(
+        &self,
+        client: &InboxClient,
+    ) -> impl Future<Output = Result<InboxClientInfo, ServiceError>> + Send;
+    fn revoke_own_inbox_client(
+        &self,
+        client: &InboxClient,
+    ) -> impl Future<Output = Result<(), ServiceError>> + Send;
     fn inbox_client(
         &self,
         hash: &[u8],
@@ -23,6 +51,55 @@ pub trait ConsumerRepository: InboxRepository {
 }
 
 impl<R: ConsumerRepository> InboxService<R> {
+    pub async fn consumer_action(
+        &self,
+        client: &InboxClient,
+        id: i64,
+        draft: ConsumerActionDraft,
+    ) -> Result<PublishedAction, ServiceError> {
+        if id <= 0 {
+            return Err(ServiceError::NotFound);
+        }
+        draft.validate().map_err(ServiceError::Invalid)?;
+        self.repository.consumer_action(client, id, draft).await
+    }
+    pub async fn consumer_action_receipt(
+        &self,
+        client: &InboxClient,
+        id: i64,
+        operation_id: &str,
+    ) -> Result<ActionReceipt, ServiceError> {
+        if id <= 0 || !crate::consumers::valid_creation_id(operation_id) {
+            return Err(ServiceError::NotFound);
+        }
+        self.repository
+            .consumer_action_receipt(client, id, operation_id)
+            .await
+    }
+    pub async fn register_inbox_client(
+        &self,
+        draft: ConsumerRegistration,
+    ) -> Result<CreatedInboxClient, ServiceError> {
+        let name = draft.name.trim();
+        if !crate::inbox::single_line(name, 120) {
+            return Err(ServiceError::Invalid(
+                "name must contain 1-120 characters without controls",
+            ));
+        }
+        self.repository.register_inbox_client(name).await
+    }
+
+    pub async fn inbox_client_info(
+        &self,
+        client: &InboxClient,
+    ) -> Result<InboxClientInfo, ServiceError> {
+        self.repository.inbox_client_info(client).await
+    }
+
+    pub async fn revoke_own_inbox_client(&self, client: &InboxClient) -> Result<(), ServiceError> {
+        self.repository.revoke_own_inbox_client(client).await
+    }
+
     pub async fn authenticate_inbox_client(
         &self,
         token: &str,

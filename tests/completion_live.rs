@@ -1,4 +1,5 @@
 //! Explicitly authorized real model check. Never prints credentials or source texts.
+#![cfg(feature = "legacy-postgres")]
 use ainbox::{inbox::InboxPage, postgres::PostgresInbox, service::generate_token};
 use reqwest::{Client, Method};
 use serde_json::{Value, json};

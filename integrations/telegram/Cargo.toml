@@ -1,0 +1,20 @@
+[package]
+name = "ainbox-telegram"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls-no-alpn", "stream", "query"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
+tokio-rusqlite = { version = "=0.10.0", default-features = false, features = ["bundled"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "time", "net", "sync", "signal"] }
+getrandom = "0.4.3"
+sha2 = "0.11.1"
+
+[target.'cfg(windows)'.dependencies]
+keyring = "4.2.0"

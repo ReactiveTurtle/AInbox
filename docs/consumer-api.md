@@ -1,26 +1,43 @@
 # Общий Inbox consumer API — чтение и явное прочтение
 
-Обновление14.12: подготовленный после отдельного согласования owner UI/API описан
-в [consumer-owner-api.md](consumer-owner-api.md). Обязательный Idempotency-Key и
-atomic dedup добавлены;20 schema +7 SQL/HTTP +9 Chrome fixture checks PASS.
-Rust compilation/runtime остаются blocked, owner UI не установлен. Ниже
-первоначальная граница ITR-012, не заявление об установленном owner UI.
+## Архитектурное уточнение17.12.2026
+
+Consumer — один из двух видов интеграций AInbox, а не отдельная от интеграций
+категория. Согласован и добавлен отдельный [API саморегистрации/управления](role-registration-api.md)
+`/v1/consumers`, отдельно от `/v1/producers`; новый срез проверен изолированно,
+рабочий5220 им ещё не обновлялся. Прежний read/mark-read wire ниже не меняется,
+появились совместимые canonical пути `/v1/consumers/inbox` и `/inbox/{id}/read`. Защищённые
+`/admin/consumers` создают ключ от имени владельца, это не саморегистрация Consumer.
+Начальные inbox grants самостоятельной регистрации пусты; владелец назначает их отдельно.
+
+Целевые Consumers — TodoGraph «Входящие» и Telegram-бот через общий API-адаптер;
+публикующий плагин TodoGraph имеет отдельную роль Producer. Право отвечать или
+принимать permission не следует из чтения/mark-read и потребует отдельного action
+контракта. `nextAfter` — пагинация, не feed изменений/актуальности: текущего read API
+недостаточно для полноценной доставки/очистки Telegram. Полная
+[архитектура и ограничения реализации](integration-model.md).
+
+Позднейшие Rust/HTTP проверки Consumer read/admin срезов прошли; история первоначальных
+ITR-012 проверок ниже не является текущим статусом всего core. Актуальные результаты —
+в [owner API](consumer-owner-api.md) и [core API](core-api.md). Telegram Consumer,
+его delivery/cleanup контракт пока не реализованы. Готовность саморегистрации
+отмечается отдельно в её новом контракте, не выводится из прежних read-тестов.
 
 ## Статус и границы
 
-Срез ITR-012 согласован пользователем и добавлен в исходники. **Rust не
-скомпилирован, HTTP/SQLx tests не запускались**: security blocker
-(internal report) не снят. Независимые проверки SQL не заменяют
-работающий сервис. Рабочий AInbox не переключался, плагин TodoGraph не устанавливался.
+Срез ITR-012 согласован и реализован; позднейший guarded Rust/SQLite/HTTP прогон
+прошёл, включая7 Consumer inbox tests. Прежний security blocker legacy не является
+статусом SQLite core. Общая оболочка owner UI проверена и обновлена на рабочем
+SQLite экземпляре, но это не production-подключение внешнего Consumer или Telegram.
 
 Это общий API для независимо авторизованных каналов, без знания TodoGraph, OpenCode
-или Telegram в проверке прав. В ITR-012 пользователь согласовал сначала internal
-owner operations и тесты; последующий owner UI/API подготовлен отдельно, но с Rust
-не запускался. Ни внутренний метод, ни эта
-документация не разрешают внешнему приложению читать/изменять SQLite напрямую.
+или Telegram в проверке прав. Первоначальные internal owner operations позднее
+получили отдельный [защищённый admin API/UI](consumer-owner-api.md). Ни внутренний
+метод, ни эта документация не разрешают внешнему приложению читать/изменять SQLite напрямую.
 
 В этом срезе нет ответов, source resolve/cancel, provider callbacks и административных
-HTTP endpoints. Показ уведомления или его прочтение не выдаётся за ответ/разрешение.
+операций на Consumer endpoints. Отдельный admin API не доступен по Consumer-токену.
+Показ уведомления или его прочтение не выдаётся за ответ/разрешение.
 
 ## Идентичность и права
 
@@ -40,13 +57,18 @@ HTTP endpoints. Показ уведомления или его прочтени
   **свой** источник; это не выдаёт consumer grants к чужим источникам.
 - Внутренние `admin_create_inbox_client`, `admin_replace_inbox_grants` и
   `admin_revoke_inbox_client` — только операции доверенного владельца AInbox. В этой
-  итерации они вызываются из fixtures, не доступны через consumer/source HTTP.
-  Не выдавать их за готовый пользовательский интерфейс/CLI создания ключей.
+  API-поверхности они не доступны через consumer/source HTTP; отдельный owner API
+  требует LocalAdmin, не Consumer/Producer bearer. Это не публичная саморегистрация.
 - Создание key+grants и замена grants атомарны. Owner operation проверяет существование
   точных inbox. Удаление grants/отзыв ключа не удаляет обращения/историю и не меняет
   чужие ключи. Полностью отозванный ключ не восстанавливается заменой grants.
 
 ## HTTP
+
+Последующее additive расширение ITR-067: [сохранённый question](question-publication-proposal.md)
+в entry списка и mark-read. Формат обычных entries не меняется: у них question
+отсутствует. Это read-only snapshot, не право ответа и не новый Consumer action API.
+HTTP/SQLite проверено изолированно, рабочий экземпляр этим срезом не обновлён.
 
 Только новый SQLite core router. Старый router и его Swagger этих routes не открывают.
 Везде `Authorization: Bearer <consumer key>`; ключа нет в URL или ответах. Origin,
@@ -118,7 +140,9 @@ UI не позволяет выполнить действие после сня
   role/grant isolation и одинаковые IDs разных ролей; общее/idempotent прочтение и
   per-inbox write; paging/history/restart/revoke и cached principal; atomic owner
   provisioning/no public issuance; browser/pagination/Swagger; cleanup rollback;
-  upgrade с сохранением прежних данных. **Не исполнены** из-за security blocker.
+  upgrade с сохранением прежних данных. Позднейшие guarded прогоны — PASS; в том
+  числе workspace tests в `artifacts/legacy-child-completions/997b037920c34fe5a1bf0d620b6d4bef/`.
+  Это disposable SQLite/HTTP, не запросы к реальному Telegram или production Consumer.
 - Own-source rustfmt PASS под общей invoke-verify блокировкой, finally cleanup PASS.
 - `scripts/check-integration-schema.cjs`: 20 in-memory schema/query checks PASS на
   Node SQLite3.53.1, включая **тот же неизменённый** `src/sqlite/consumer_entries.sql`,
@@ -132,5 +156,6 @@ UI не позволяет выполнить действие после сня
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:/Example Tools/boy-scout/scripts/invoke-verify.ps1' -SessionId '<unique-session-id>' -Command 'node ''C:/Example Projects/AInbox/scripts/check-integration-schema.cjs'''
 ```
 
-До снятия security blocker полный Cargo verify не запускать. Наличие этих исходников
-ещё не даёт готового подключения плагина или основания заменить работающий сервис.
+При этом documentation-only изменении Cargo/UI/live проверки не повторялись.
+Проверенный API-срез не означает готовность саморегистрации, Consumer actions или
+Telegram-адаптера и сам по себе не разрешает подключение рабочего бота/клиента.

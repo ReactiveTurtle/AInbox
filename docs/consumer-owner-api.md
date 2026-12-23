@@ -1,20 +1,52 @@
-# Owner UI и выдача consumer-ключей — незавершённый срез
+# Owner UI и выдача consumer-ключей — изолированно проверенный срез
 
-## Статус14.12.2026
+Подготовленная SQLite-сборка заменяет прежний LocalAdmin grant входом владельца
+по паролю и owner Bearer; она ещё не установлена на рабочем5220. Подробности и
+ограничения — [owner auth](owner-auth.md). Описания cookie/helper ниже сохраняют
+исторические свидетельства и не являются fallback нового UI. Producer/Consumer
+credentials и grants остаются независимыми; initial grants Consumer пусты.
+
+Архитектурное уточнение17.12.2026: Consumer — интеграция с отдельным от Producer
+API регистрации/управления. Описанный здесь `/admin/consumers` остаётся защищённой
+операцией владельца, не публичной саморегистрацией и не основанием выдать чужие inbox
+новому клиенту. Общая оболочка UI не смешивает роли, bearer и owner cookie.
+См. [архитектуру и фактическую готовность](integration-model.md).
+
+Последующий [проверенный API-срез](role-registration-api.md) добавил саморегистрацию
+`POST /v1/consumers` с пустыми initial grants и своими GET/DELETE `/current`.
+Он не меняет описанные owner operations;17.12.2026 установлен на рабочем5220.
+
+Следующий [owner реестр Producer/Consumer](integration-registry.md) добавил
+`GET /admin/producers` и адресный `POST /admin/producers/{id}/revoke`, включая
+отозванные Producer и независимость совпадающих ID разных ролей. Общий раздел
+теперь «Интеграции» с совместимыми старыми ссылками. Изолированные native/UI проверки
+прошли; затем с отдельного согласия обновлён рабочий5220 и проверен Windows grant/
+Chrome. Consumer owner routes ниже не меняются; evidence в документе реестра.
+
+## Статус 16.12.2026
+
+Позднейший UI-срез: потребители перенесены в общий App (`/#consumers`) с тем же
+постоянным меню и owner grant, что Inbox/Connections. Старый `?view=consumers` —
+совместимый alias, не отдельный root. Проверены 10 consumer и 23 policy Chrome
+fixture checks, workspace regression и read-only рабочий SQLite UI с настоящим
+Windows grant. Static UI обновлён без перезапуска сервиса. Это не добавляет новый
+API саморегистрации/выдачи начальных grants; полный реестр регистраций остаётся R010.
 
 Пользователь согласовал защищённый UI создания/отзыва и отдельный admin API.
-Исходники backend/UI добавлены; **к установке не готовы**. Rust не компилировался,
-Clippy/HTTP/SQLx tests не выполнялись из-за Kaspersky blocker. Angular format/build
-PASS. Первые Chrome-прогоны обнаружили transport replay создания. По решению пользователя
-добавлен обязательный Idempotency-Key и атомарная дедупликация (см. ниже). Независимые
-SQL/HTTP проверки нового пути PASS; Rust runtime этим не подтверждён.
-После исправления readiness ожиданий теста обычный видимый Chrome прошёл полный
-fixture-сценарий:9 checks PASS, без --disable-gpu; cleanup PASS. Это не Rust runtime
-и не подтверждение готовой установки. Рабочие AInbox/OpenCode/Telegram не переключались.
+Native Rust/SQLite core скомпилирован, Clippy и HTTP-тесты прошли; SQLx не входит
+в native graph. Прежний legacy Kaspersky blocker не является статусом этой сборки.
+Изолированный SQLite/Memory LocalAdmin + реальный Angular подтвердил защищённый
+owner-путь; политика интеграции дополнительно прошла полный адресный native pipeline
+(см. [проверки core](core-api.md#выполненные-проверки-и-ограничения)). Это не реальные
+Windows credentials, полный personal Inbox, установленный плагин или production.
+R004 ожидает принятия человеком; готовность релиза/установки не заявляется.
+Рабочие AInbox/OpenCode/Telegram не переключались. Обязательный Idempotency-Key
+и атомарная дедупликация сохраняются: их потребность показали прежние Chrome
+fixture-прогоны с transport replay создания.
 
 ## Подготовленный HTTP surface
 
-Routes подключены только к SQLite core на127.0.0.1. Legacy serve/publisher/consumer
+Исторический вариант: routes подключены только к SQLite core на127.0.0.1. Legacy serve/publisher/consumer
 routers не получают новых admin прав. Используется существующий LocalAdmin grant:
 30-minute HttpOnly SameSite cookie, exact Host/Origin checks, write требует
 `X-AInbox-Admin: 1`. Bearer key источника/потребителя не заменяет cookie.
@@ -33,6 +65,19 @@ routers не получают новых admin прав. Используетс�
 Ключи дают чтение и опциональную общую отметку прочтения. Publisher/source resolve,
 ответы, permission approval и admin не следуют из этих grants. Новые inbox не
 подключаются автоматически. Отозванная identity не восстанавливается заменой grants.
+
+## Политика интеграции на той же owner-странице
+
+`/?view=consumers` также показывает активные интеграции и отдельный per-connection
+checkbox включения дочерних сессий, default OFF, только будущие completions после
+последнего включения. UI использует `GET /admin/integrations` и адресный
+`PUT /admin/integrations/{id}/notification-policy` с `expectedRevision`;
+конкурентное устаревшее изменение получает 409, не перезаписывает новую политику.
+Точный bool/cutoff/no-op контракт описан в [core API](core-api.md#политика-уведомлений-интеграции-itr-031).
+Список не содержит token/hash/callback URL; имя задаёт источник, это не доверенная
+идентичность. Integration publisher token, выдаваемые здесь consumer keys и
+LocalAdmin cookie — разные полномочия: policy checkbox не расширяет inbox grants,
+не выдаёт admin-права потребителю и не меняет scopes источника.
 
 ## Дедупликация создания — согласованный срез ITR-017/018
 
@@ -59,19 +104,21 @@ routers не получают новых admin прав. Используетс�
   потерянный секрет; UI не хранит токен/ID в browser storage и не повторяет POST при
   загрузке страницы.
 
-## UI и запуск после снятия blockers
+## UI и границы запуска
 
-Отдельная страница того же Angular UI: `/?view=consumers`. Она не вызывает legacy
+Раздел общей оболочки Angular: `/#consumers` (старый `/?view=consumers` сохранён как
+alias). Он не вызывает legacy
 `/admin/telegram` для проверки доступа и не маскирует отсутствующие core каналы.
-Полный прежний экран Inbox/подключений в core не перенесён, это не замена legacy UI.
+Личные Inbox/Connections доступны в том же меню; это не подтверждает legacy workers.
 В core добавлен opt-in `AINBOX_UI_DIR`, по прежней static-shell схеме. Core unlock
 направляет на consumer screen; legacy unlock по-прежнему на `/#telegram`.
 
 Helper `scripts/open-settings.ps1` теперь принимает опциональный `-ExecutablePath`:
 проверяет точный executable слушателя и Windows owner, не выдаёт grant произвольному
 процессу на порту. Default target/debug и поведение legacy сохранены. Эти новые
-core/OS grant пути пока не проверены runtime; не запускать их в production из-за
-наличия исходников. Использование UI consumer token не требует/не передаёт admin cookie.
+core owner-пути проверены с Memory LocalAdmin, но реальный Windows OS grant flow
+этим не подтверждён; наличие исходников не разрешает production-запуск.
+Использование consumer token через API не требует/не передаёт admin cookie.
 
 UI хранит секрет только в transient signal/readonly input, без localStorage,
 sessionStorage, URL и логов. Hide/lock/401/pagehide очищают его. Уже сохранённый ключ
@@ -81,16 +128,16 @@ Chrome может повторить HTTP POST ниже уровня RxJS; об�
 
 ## Проверки и повтор
 
-- `tests/consumer_admin_sqlite.rs`:7 сохранённых, НЕ исполненных Rust/HTTP tests
+- `tests/consumer_admin_sqlite.rs`: 7 исполненных native Rust/HTTP tests — PASS;
   issuance/exact shared inbox/metadata/revoke, cookies/CSRF/Host/Origin/bearer denial,
   invalid/unknown grants/fields; новые4 проверяют single canonical header, повтор/
   changed body/revoke без секрета, concurrent winner/reopen и rollback admission.
-  Прежние7 consumer tests также не запускались.
+  Все 7 consumer inbox tests также прошли. Это disposable SQLite/HTTP, не рабочие ключи.
 - `scripts/verify-consumer-access.ps1 -FormatOwned` прошёл own Rust formatting,
   Angular format:check и staged build `web/dist/consumer-access-verify/browser`.
 - `scripts/check-consumer-access.cjs` — видимый Google Chrome, start-maximized,
   viewport:null, HTTP fixture без реальных секретов/сообщений/моделей.
-- Частичный прогон с явным diagnostic `--disable-gpu` подтвердил первые5 групп
+- Исторический частичный fixture-прогон с явным diagnostic `--disable-gpu` подтвердил первые5 групп
   assertions (создание, изоляция UI state, reload secret absence, изменение и
   снятие grants, подтверждённый отзыв). Затем воспроизвёл2 POST на один click при
   потерянном receipt. Это **не полный PASS**, не доказательство причины browser hang.
@@ -118,11 +165,18 @@ Chrome может повторить HTTP POST ниже уровня RxJS; об�
   Снимок `consumer-access.png` рядом сделан после скрытия секретов и показан штатным
   image read. Это fixture со специальными test names, не рабочие обращения/ключи.
 
-Повтор подготовленной проверки (может воспроизвести blockers, только isolated):
+Повтор прежней Node HTTP fixture-проверки (не native Rust pipeline, только isolated):
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:/Example Tools/boy-scout/scripts/invoke-verify.ps1' -SessionId '<unique-session-id>' -Command '& ''C:/Example Projects/AInbox/scripts/verify-consumer-access.ps1'' -PlaywrightModule ''C:/Example Tools/node_modules/playwright'''
 ```
+
+Актуальная команда адресного native Rust/SQLite/Angular policy pipeline — в
+[core API](core-api.md#выполненные-проверки-и-ограничения). Независимая HTTP/Chrome
+policy-проверка дала 23 PASS и exit 0 со свежей Angular-сборкой; финальный native
+wrapper использовал те же byte-identical assets, без новой UI-сборки. Его
+wrapper/runner/verifier завершились с exit 0 и подтверждённым cleanup. Эти успешные
+сценарии при данном documentation-only обновлении не повторялись.
 
 GPU diagnostic — только явный третий аргумент `--disable-gpu` у Node-сценария;
 обычный сценарий/приложение этот флаг не включает. Cleanup управляет только PID от

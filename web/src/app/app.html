@@ -1,329 +1,391 @@
-<div class="layout">
-  <aside class="sidebar">
-    <a class="brand" href="#inbox" aria-label="AInbox — входящие"
-      ><span class="brand-mark" aria-hidden="true">A</span><span>AInbox</span></a
-    >
-    <p class="sidebar-caption">На связи с вашими агентами</p>
-    <nav aria-label="Основная навигация">
-      <a
-        href="#inbox"
-        class="nav-link"
-        [class.active]="section() === 'inbox'"
-        [attr.aria-current]="section() === 'inbox' ? 'page' : null"
-        >Входящие</a
+@if (locked()) {
+  <app-owner-login [navigation]="authNavigation()" [accessError]="error()" [notice]="notice()" />
+} @else {
+  <div class="layout">
+    <aside class="sidebar">
+      <a class="brand" href="#inbox" aria-label="AInbox — входящие"
+        ><span class="brand-mark" aria-hidden="true">A</span><span>AInbox</span></a
       >
-      <a
-        href="#connections"
-        class="nav-link"
-        [class.active]="section() === 'connections'"
-        [attr.aria-current]="section() === 'connections' ? 'page' : null"
-        >Подключения</a
-      >
-      <a href="/?view=consumers" class="nav-link">Потребители API</a>
-      <a href="/swagger-ui/" class="nav-link">Документация API ↗</a>
-    </nav>
-    <div class="sidebar-footer">Ваши источники и каналы.<br />Одно место для обращений.</div>
-  </aside>
-
-  <main>
-    <header class="page-heading">
-      <div>
-        <p class="eyebrow">Личное рабочее пространство</p>
-        <h1>{{ section() === 'inbox' ? 'Входящие' : 'Подключения' }}</h1>
-        <p class="intro">
-          {{
-            section() === 'inbox'
-              ? 'Вопросы, решения и итоги — без лишнего шума.'
-              : 'Источники обращений и каналы связи с вами.'
-          }}
-        </p>
-      </div>
-      <div class="header-actions">
-        <span
-          class="status"
-          [class.ready]="state() === 'ready'"
-          [class.unavailable]="state() === 'unavailable'"
-          role="status"
-          aria-live="polite"
+      <p class="sidebar-caption">На связи с вашими агентами</p>
+      <nav aria-label="Основная навигация">
+        <a
+          href="#inbox"
+          class="nav-link"
+          [class.active]="section() === 'inbox'"
+          [attr.aria-current]="section() === 'inbox' ? 'page' : null"
+          >Входящие</a
         >
-          <span class="status-dot" aria-hidden="true"></span
-          >{{
-            state() === 'ready'
-              ? 'Сервис на связи'
-              : state() === 'loading'
-                ? 'Проверяем сервис'
-                : 'Нет связи с сервисом'
-          }}
-        </span>
-        @if (!locked()) {
-          <button type="button" (click)="lock()">Заблокировать доступ</button>
-        }
-      </div>
-    </header>
+        <a
+          href="#channels"
+          class="nav-link"
+          [class.active]="section() === 'connections'"
+          [attr.aria-current]="section() === 'connections' ? 'page' : null"
+          >Каналы связи</a
+        >
+        <a
+          href="#integrations"
+          class="nav-link"
+          [class.active]="section() === 'consumers'"
+          [attr.aria-current]="section() === 'consumers' ? 'page' : null"
+          >Источники</a
+        >
+        <a href="/swagger-ui/" class="nav-link">Документация API ↗</a>
+      </nav>
+      <div class="sidebar-footer">Ваши источники и каналы.<br />Одно место для обращений.</div>
+    </aside>
 
-    @if (state() === 'unavailable') {
-      <div class="banner danger" role="alert">
-        <strong>Не удалось проверить сервис или хранилище.</strong
-        ><span>Состояние доставки сейчас неизвестно.</span
-        ><button type="button" (click)="refresh()">Проверить снова</button>
-      </div>
-    }
-    @if (error()) {
-      <p class="banner danger" role="alert">{{ error() }}</p>
-    }
-    @if (locked()) {
-      <section class="card access-card" aria-labelledby="access-heading">
-        <span class="access-icon" aria-hidden="true">◇</span>
+    <main #content tabindex="0" aria-label="Содержимое раздела">
+      <ng-template #accessSteps>
+        <p>Войдите в аккаунт владельца в <a href="#owner-auth">форме входа</a> выше.</p>
+      </ng-template>
+      <header class="page-heading">
         <div>
-          <h2 id="access-heading" tabindex="-1">Личные данные защищены</h2>
-          <p>Сайт открыт, но обращения и настройки видны только после локального разрешения.</p>
-          @if (setupChannel()) {
-            <p role="status">
-              Для настройки {{ setupChannel() }} сначала разрешите локальный доступ по инструкции
-              ниже.
-            </p>
+          <p class="eyebrow">Личное рабочее пространство</p>
+          <h1>{{ title() }}</h1>
+          <p class="intro">
+            {{
+              section() === 'inbox'
+                ? 'Читайте обращения, отвечайте и отмечайте прочитанное.'
+                : section() === 'connections'
+                  ? 'Где вы можете читать обращения и отвечать на них.'
+                  : 'Откуда поступают обращения.'
+            }}
+          </p>
+        </div>
+        <div class="header-actions">
+          <span
+            class="status"
+            [class.ready]="state() === 'ready'"
+            [class.unavailable]="state() === 'unavailable'"
+            role="status"
+            aria-live="polite"
+          >
+            <span class="status-dot" aria-hidden="true"></span
+            >{{
+              state() === 'ready'
+                ? 'Сервис на связи'
+                : state() === 'loading'
+                  ? 'Проверяем сервис'
+                  : 'Нет связи с сервисом'
+            }}
+          </span>
+          @if (!locked()) {
+            <button type="button" (click)="lock()">Выйти</button>
           }
-          <details id="access-help" [open]="setupChannel() !== null">
-            <summary>Как разрешить доступ на этом компьютере</summary>
-            <p>Из каталога AInbox выполните:</p>
-            <pre><code>powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/open-settings.ps1</code></pre>
-            <p class="muted">
-              Откроется Chrome с доступом на 30 минут. Ключи и пароли вводить не нужно.
-            </p>
-          </details>
         </div>
-        <button type="button" class="primary" (click)="refreshInbox()" [disabled]="busy()">
-          {{ busy() ? 'Проверяем…' : 'Проверить разрешение' }}
-        </button>
-      </section>
-    }
+      </header>
 
-    @if (section() === 'inbox') {
-      @if (!locked()) {
-        <div class="inbox-toolbar">
-          <div class="tabs" aria-label="Фильтр обращений">
-            <button
-              type="button"
-              [class.selected]="filter() === 'all'"
-              [attr.aria-pressed]="filter() === 'all'"
-              (click)="filter.set('all')"
-            >
-              Все загруженные <span>{{ entries().length }}</span>
-            </button>
-            <button
-              type="button"
-              [class.selected]="filter() === 'pending'"
-              [attr.aria-pressed]="filter() === 'pending'"
-              (click)="filter.set('pending')"
-            >
-              Нужен ответ <span>{{ pendingCount() }}</span>
-            </button>
-          </div>
-          <div class="toolbar-actions">
-            <label class="checkbox"
-              ><input
-                #historyInput
-                type="checkbox"
-                [checked]="history()"
-                [disabled]="busy()"
-                (change)="toggleHistory(historyInput.checked)"
-              />
-              Включить историю</label
-            ><button type="button" (click)="refreshInbox()" [disabled]="busy()">Обновить</button>
-          </div>
+      @if (state() === 'unavailable') {
+        <div class="banner danger" role="alert">
+          <strong>Не удалось проверить сервис или хранилище.</strong
+          ><span>Состояние доставки сейчас неизвестно.</span
+          ><button type="button" (click)="refresh()">Проверить снова</button>
         </div>
-        <p class="muted feed-note">
-          Сохранённые вопросы OpenCode показаны первыми, затем уведомления — от новых к старым.
-          Просмотр не отмечает их прочитанными.
-        </p>
-        <p class="banner subtle">
-          Здесь пока доступен просмотр. Для ответа используйте исходный интерфейс или уже
-          подключённый Telegram. Сохранение ответа не означает его применение или выдачу разрешения.
-        </p>
-        @if (busy()) {
-          <p class="loading" role="status">Загружаем обращения…</p>
-        }
-        @if (!busy() && !visible().length && !error()) {
-          <section class="card empty">
-            <span aria-hidden="true">✓</span>
-            <h2>
-              {{
-                filter() === 'pending'
-                  ? 'В загруженной части нет вопросов без ответа'
-                  : 'Сохранённых обращений пока нет'
-              }}
-            </h2>
-            <p>
-              Выбранные источники и каналы можно проверить в
-              <a href="#connections">подключениях</a>.
-            </p>
-          </section>
-        }
-        <div class="feed" [attr.aria-busy]="busy()">
-          @for (entry of visible(); track entry.id) {
-            <article class="card entry" [class.needs-answer]="entry.status === 'pending'">
-              <div class="entry-heading">
-                <div class="entry-meta">
-                  <span class="kind">{{ kindLabel(entry.kind) }}</span><span>{{
-                    entry.source
+      }
+      @if (error()) {
+        <p class="banner danger" role="alert">{{ error() }}</p>
+      }
+      @if (notice()) {
+        <p class="banner" role="status">{{ notice() }}</p>
+      }
+      @if (section() === 'inbox') {
+        @if (!locked()) {
+          <div class="inbox-toolbar">
+            <div class="tabs" aria-label="Фильтр обращений">
+              <button
+                type="button"
+                [class.selected]="filter() === 'all'"
+                [attr.aria-pressed]="filter() === 'all'"
+                (click)="filter.set('all')"
+              >
+                Все загруженные <span>{{ entries().length }}</span>
+              </button>
+              <button
+                type="button"
+                [class.selected]="filter() === 'pending'"
+                [attr.aria-pressed]="filter() === 'pending'"
+                (click)="filter.set('pending')"
+              >
+                Нужен ответ <span>{{ pendingCount() }}</span>
+              </button>
+            </div>
+            <div class="toolbar-actions">
+              <label class="checkbox"
+                ><input
+                  #historyInput
+                  type="checkbox"
+                  [checked]="history()"
+                  [disabled]="busy()"
+                  (change)="toggleHistory(historyInput.checked)"
+                />
+                Включить историю</label
+              ><button type="button" (click)="refreshInbox()" [disabled]="busy()">Обновить</button>
+            </div>
+          </div>
+          <p class="muted feed-note">
+            Сохранённые вопросы OpenCode показаны первыми, затем уведомления — от новых к старым.
+            Просмотр не отмечает их прочитанными.
+          </p>
+          <p class="banner subtle">
+            Сохранённые обращения можно явно отметить прочитанными, если экземпляр поддерживает эту
+            отметку. Это не ответ и не закрытие обращения. Для ответа используйте исходный
+            интерфейс. Telegram подключается в разделе «Каналы связи».
+          </p>
+          @if (busy()) {
+            <p class="loading" role="status">Загружаем обращения…</p>
+          }
+          @if (!busy() && !visible().length && !error()) {
+            <section class="card empty">
+              <span aria-hidden="true">✓</span>
+              <h2>
+                {{
+                  filter() === 'pending'
+                    ? 'В загруженной части нет вопросов без ответа'
+                    : 'Сохранённых обращений пока нет'
+                }}
+              </h2>
+              <p>
+                Источники и права доступны в разделе <a href="#integrations">«Источники»</a>,
+                настройки Telegram/VK — в разделе <a href="#channels">«Каналы связи»</a>.
+              </p>
+            </section>
+          }
+          <div class="feed" [attr.aria-busy]="busy()">
+            @for (entry of visible(); track entry.id) {
+              <article class="card entry" [class.needs-answer]="entry.status === 'pending'">
+                <div class="entry-heading">
+                  <div class="entry-meta">
+                    <span class="kind">{{ kindLabel(entry.kind) }}</span><span>{{
+                      entry.source
+                    }}</span>
+                    @if (entry.createdAtMillis) {
+                      <time>{{ entry.createdAtMillis | date: 'dd.MM.yyyy, HH:mm' }}</time>
+                    }
+                  </div>
+                  <span class="badge" [class.attention]="entry.status === 'pending'">{{
+                    statusLabel(entry.status)
                   }}</span>
-                  @if (entry.createdAtMillis) {
-                    <time>{{ entry.createdAtMillis | date: 'dd.MM.yyyy, HH:mm' }}</time>
-                  }
                 </div>
-                <span class="badge" [class.attention]="entry.status === 'pending'">{{
-                  statusLabel(entry.status)
+                <h2>{{ entry.title }}</h2>
+                <p class="preview">{{ entry.message }}</p>
+                @if (entry.readAtMillis && entry.status !== 'read') {
+                  <p class="muted">
+                    Прочитано · {{ entry.readAtMillis | date: 'dd.MM.yyyy, HH:mm' }}
+                  </p>
+                }
+                @if (canMarkRead(entry)) {
+                  <button
+                    type="button"
+                    (click)="markRead(entry)"
+                    [disabled]="busy() || readBusy()[entry.id]"
+                  >
+                    {{ readBusy()[entry.id] ? 'Сохраняем отметку…' : 'Отметить прочитанным' }}
+                  </button>
+                }
+                @if (readErrors()[entry.id]) {
+                  <p class="banner danger" role="alert">{{ readErrors()[entry.id] }}</p>
+                }
+                <details>
+                  <summary>Полный текст и адрес обращения</summary>
+                  <p class="message">{{ entry.message }}</p>
+                  <dl>
+                    <dt>Обращение</dt>
+                    <dd>{{ entry.id }}</dd>
+                    @if (entry.sessionId) {
+                      <dt>Сессия</dt>
+                      <dd>{{ entry.sessionId }}</dd>
+                    }
+                  </dl>
+                </details>
+              </article>
+            }
+          </div>
+          @if (nextBefore()) {
+            <div class="load-more">
+              <button type="button" (click)="refreshInbox(true)" [disabled]="busy()">
+                Загрузить ещё</button
+              ><span class="muted"
+                >Фильтр и счётчики относятся только к загруженным обращениям.</span
+              >
+            </div>
+          }
+        }
+      } @else if (section() === 'connections') {
+        <p class="banner subtle">
+          <span>
+            Здесь настраиваются адаптеры и получатели. Все регистрации Producer/Consumer, их права и
+            отзыв — в разделе <a href="#integrations">«Источники»</a>. Подтверждённый получатель не
+            означает работающую доставку. Ответы на итоги Telegram включаются отдельно; автодоставка
+            и ответы VK не включены. Выбор сессий OpenCode находится в плагине, не в настройках
+            Telegram.
+          </span>
+        </p>
+        <button
+          type="button"
+          (click)="checkChannels()"
+          [disabled]="
+            locked() || telegramAvailability() === 'loading' || vkAvailability() === 'loading'
+          "
+        >
+          Проверить настройки каналов
+        </button>
+        <div class="connection-grid">
+          <article class="card connection">
+            <span class="channel-mark telegram" aria-hidden="true">↗</span>
+            <div>
+              <div class="card-heading">
+                <h2>Telegram</h2>
+                <span class="badge">{{ telegramStatus() }}</span>
+              </div>
+              <p>Бот и подтверждённый личный получатель.</p>
+              @if (!locked() && telegramAvailability() === 'unsupported') {
+                <p class="muted">
+                  В этом экземпляре нет API настройки Telegram. Старый сервис не запускается
+                  автоматически.
+                </p>
+              }
+              @if (!locked() && telegramAvailability() === 'unavailable') {
+                <p role="status">
+                  Настройки не получены. Это не означает, что бот отключён. Повторите проверку.
+                </p>
+              }
+              @if (connection()?.status?.setup?.bot; as bot) {
+                <p class="muted">{{ bot.name }} · &#64;{{ bot.username }}</p>
+              }
+              <button
+                type="button"
+                (click)="configure('Telegram')"
+                [disabled]="!locked() && telegramAvailability() !== 'available'"
+                [attr.aria-expanded]="locked() ? setupChannel() === 'Telegram' : telegramExpanded()"
+                [attr.aria-controls]="locked() ? 'telegram-access-help' : 'telegram-panel'"
+              >
+                {{ telegramExpanded() ? 'Скрыть настройки' : 'Настроить Telegram' }}
+              </button>
+              @if (locked()) {
+                <p class="muted">Для настройки Telegram сначала войдите в аккаунт владельца.</p>
+                @if (setupChannel() === 'Telegram') {
+                  <section
+                    id="telegram-access-help"
+                    class="channel-access"
+                    aria-label="Доступ для настройки Telegram"
+                  >
+                    <p role="status">
+                      <strong>Для настройки Telegram сначала войдите в AInbox.</strong>
+                    </p>
+                    <ng-container [ngTemplateOutlet]="accessSteps" />
+                  </section>
+                }
+              }
+            </div>
+          </article>
+          <article class="card connection">
+            <span class="channel-mark vk" aria-hidden="true">VK</span>
+            <div>
+              <div class="card-heading">
+                <h2>VK</h2>
+                <span class="badge">{{
+                  channelStatus(
+                    vkAvailability(),
+                    !!vkConnection()?.group,
+                    !!vkConnection()?.recipient
+                  )
                 }}</span>
               </div>
-              <h2>{{ entry.title }}</h2>
-              <p class="preview">{{ entry.message }}</p>
-              <details>
-                <summary>Полный текст и адрес обращения</summary>
-                <p class="message">{{ entry.message }}</p>
-                <dl>
-                  <dt>Обращение</dt>
-                  <dd>{{ entry.id }}</dd>
-                  @if (entry.sessionId) {
-                    <dt>Сессия</dt>
-                    <dd>{{ entry.sessionId }}</dd>
-                  }
-                </dl>
-              </details>
-            </article>
-          }
+              <p>Сообщество VK и подтверждённый личный получатель.</p>
+              @if (!locked() && vkAvailability() === 'unsupported') {
+                <p class="muted">
+                  В этом экземпляре нет API настройки VK. Подключение сообщества не переносится из
+                  TodoGraph автоматически.
+                </p>
+              }
+              @if (!locked() && vkAvailability() === 'unavailable') {
+                <p role="status">
+                  Настройки не получены. Это не означает, что сообщество отключено. Повторите
+                  проверку.
+                </p>
+              }
+              @if (vkConnection()?.group; as group) {
+                <p class="muted">{{ group.name }} · ID {{ group.id }}</p>
+              }
+              <p class="muted">
+                Автодоставка и ответы VK ещё не включены. Рабочий канал TodoGraph автоматически не
+                переключается.
+              </p>
+              <button
+                type="button"
+                (click)="configure('VK')"
+                [disabled]="!locked() && vkAvailability() !== 'available'"
+                [attr.aria-expanded]="locked() ? setupChannel() === 'VK' : vkExpanded()"
+                [attr.aria-controls]="locked() ? 'vk-access-help' : 'vk-panel'"
+              >
+                {{ vkExpanded() ? 'Скрыть настройки VK' : 'Настроить VK' }}
+              </button>
+              @if (locked()) {
+                <p class="muted">Для настройки VK сначала войдите в аккаунт владельца.</p>
+                @if (setupChannel() === 'VK') {
+                  <section
+                    id="vk-access-help"
+                    class="channel-access"
+                    aria-label="Доступ для настройки VK"
+                  >
+                    <p role="status">
+                      <strong>Для настройки VK сначала войдите в AInbox.</strong>
+                    </p>
+                    <ng-container [ngTemplateOutlet]="accessSteps" />
+                  </section>
+                }
+              }
+            </div>
+          </article>
         </div>
-        @if (nextBefore()) {
-          <div class="load-more">
-            <button type="button" (click)="refreshInbox(true)" [disabled]="busy()">
-              Загрузить ещё</button
-            ><span class="muted">Фильтр и счётчики относятся только к загруженным обращениям.</span>
+        @if (telegramExpanded() && telegramAvailability() === 'available' && !locked()) {
+          <div id="telegram-panel">
+            <app-telegram-channel
+              (accessChanged)="accessChanged($event)"
+              (changed)="telegramChanged($event)"
+            />
           </div>
         }
-      }
-    } @else {
-      <div class="connection-grid">
-        <article class="card connection">
-          <span class="channel-mark native" aria-hidden="true">O</span>
-          <div>
-            <div class="card-heading">
-              <h2>OpenCode</h2>
-              <span class="badge">Источник</span>
-            </div>
-            <p>Итоги, вопросы агентов и запросы разрешений.</p>
-            <p class="muted">
-              Статус сервиса не подтверждает связь с OpenCode. Выбор наблюдаемых сессий пока
-              находится в настройках Telegram.
-            </p>
+        @if (vkExpanded() && vkAvailability() === 'available' && !locked()) {
+          <div id="vk-panel">
+            <app-vk-settings
+              (accessChanged)="accessChanged($event)"
+              (settingsChanged)="vkChanged($event)"
+            />
           </div>
-        </article>
-        <article class="card connection">
-          <span class="channel-mark telegram" aria-hidden="true">↗</span>
-          <div>
-            <div class="card-heading">
-              <h2>Telegram</h2>
-              <span class="badge" [class.attention]="!locked() && !connection()?.recipient">{{
-                locked() || !connection()
-                  ? 'Статус неизвестен'
-                  : connection()?.deliveryEnabled
-                    ? 'Доставка включена'
-                    : connection()?.recipient
-                      ? 'Доставка остановлена'
-                      : connection()?.bot
-                        ? 'Нужна привязка'
-                        : 'Не подключён'
-              }}</span>
-            </div>
-            <p>Уведомления и адресные ответы через вашего бота.</p>
-            @if (connection()?.bot; as bot) {
-              <p class="muted">{{ bot.name }} · &#64;{{ bot.username }}</p>
-            }
-            <button
-              type="button"
-              (click)="configure('Telegram')"
-              [attr.aria-expanded]="locked() ? setupChannel() === 'Telegram' : telegramExpanded()"
-              [attr.aria-controls]="locked() ? 'access-help' : 'telegram-panel'"
-            >
-              {{ telegramExpanded() ? 'Скрыть настройки' : 'Настроить Telegram' }}
+        }
+        <section class="card service-card">
+          <div class="card-heading">
+            <h2>Сервис AInbox</h2>
+            <button type="button" (click)="refresh()" [disabled]="state() === 'loading'">
+              Проверить снова
             </button>
           </div>
-        </article>
-        <article class="card connection">
-          <span class="channel-mark vk" aria-hidden="true">VK</span>
-          <div>
-            <div class="card-heading">
-              <h2>VK</h2>
-              <span class="badge">{{
-                locked() || !vkConnection()
-                  ? 'Статус неизвестен'
-                  : vkConnection()?.recipient
-                    ? 'Получатель подтверждён'
-                    : vkConnection()?.group
-                      ? 'Нужна привязка'
-                      : 'Не подключён'
-              }}</span>
-            </div>
-            <p>Сообщество VK и подтверждённый личный получатель.</p>
-            @if (vkConnection()?.group; as group) {
-              <p class="muted">{{ group.name }} · ID {{ group.id }}</p>
+          <p>
+            {{
+              state() === 'ready'
+                ? 'AInbox отвечает.'
+                : state() === 'loading'
+                  ? 'Проверяем соединение…'
+                  : 'Состояние сервиса не подтверждено.'
+            }}
+          </p>
+          <p class="muted">
+            Это не подтверждение доставки или прочтения сообщений.
+            @if (checkedAt()) {
+              Проверено в {{ checkedAt() | date: 'HH:mm:ss' }}.
             }
-            <p class="muted">
-              Автодоставка и ответы VK ещё не включены. Рабочий канал TodoGraph автоматически не
-              переключается.
-            </p>
-            <button
-              type="button"
-              (click)="configure('VK')"
-              [attr.aria-expanded]="locked() ? setupChannel() === 'VK' : vkExpanded()"
-              [attr.aria-controls]="locked() ? 'access-help' : 'vk-panel'"
-            >
-              {{ vkExpanded() ? 'Скрыть настройки VK' : 'Настроить VK' }}
-            </button>
-          </div>
-        </article>
-      </div>
-      @if (telegramExpanded()) {
-        <div id="telegram-panel">
-          <app-telegram-settings
-            (accessChanged)="accessChanged($event)"
-            (settingsChanged)="connection.set($event)"
-          />
-        </div>
+          </p>
+        </section>
       }
-      @if (vkExpanded()) {
-        <div id="vk-panel">
-          <app-vk-settings
-            (accessChanged)="accessChanged($event)"
-            (settingsChanged)="vkChanged($event)"
-          />
-        </div>
-      }
-      <section class="card service-card">
-        <div class="card-heading">
-          <h2>Сервис и хранилище</h2>
-          <button type="button" (click)="refresh()" [disabled]="state() === 'loading'">
-            Проверить снова
-          </button>
-        </div>
-        <p>
-          {{
-            state() === 'ready'
-              ? 'AInbox отвечает, PostgreSQL доступен.'
-              : state() === 'loading'
-                ? 'Проверяем соединение…'
-                : 'Состояние сервиса не подтверждено.'
-          }}
-        </p>
-        <p class="muted">
-          Это не подтверждение доставки или прочтения сообщений.
-          @if (checkedAt()) {
-            Проверено в {{ checkedAt() | date: 'HH:mm:ss' }}.
-          }
-        </p>
-      </section>
-    }
-    <footer class="page-footer">
-      AInbox — самостоятельный сервис. API для потребителей защищён отдельно от локального
-      интерфейса.
-    </footer>
-  </main>
-</div>
+      <app-consumer-access
+        [active]="section() === 'consumers' && !locked()"
+        (accessLost)="consumerAccessLost()"
+      />
+      <footer class="page-footer">
+        AInbox — самостоятельный сервис. API для потребителей защищён отдельно от локального
+        интерфейса.
+      </footer>
+    </main>
+  </div>
+}

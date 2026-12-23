@@ -341,6 +341,71 @@ async fn observation_preserves_the_current_idle_and_exact_final_answer() {
 }
 
 #[tokio::test]
+async fn child_completions_are_excluded_but_questions_and_permissions_still_arrive() {
+    for nested in [false, true] {
+        let mut state = observation_session(30, false, false);
+        state["data"]["parentID"] = json!("ses_parent");
+        let mut parent = json!({"data":{"id":"ses_parent", "time":{"updated":1}}});
+        if nested {
+            parent["data"]["parentID"] = json!("ses_grandparent");
+        }
+        let mut steps = vec![
+            info(),
+            Step::json("/api/session/ses_selected", state.clone()),
+            Step::json("/api/session/ses_parent", parent),
+        ];
+        if nested {
+            steps.push(Step::json(
+                "/api/session/ses_grandparent",
+                json!({"data":{"id":"ses_grandparent", "time":{"updated":1}}}),
+            ));
+        }
+        // A message-history read here fails the exact HTTP fixture. No child
+        // final/previous turn is fetched merely to decide it must not be sent.
+        steps.extend([
+            Step::json("/api/session/ses_selected", state),
+            info(),
+            Step::json("/api/debug/location", json!([{"directory":"C:/child"}])),
+            info(),
+            Step::json(
+                "/api/session/ses_selected",
+                json!({"data":{"id":"ses_selected", "parentID":"ses_parent",
+                    "location":{"directory":"C:/child"}, "time":{"busy":1,"idle":2}}}),
+            ),
+            Step::json(
+                "/api/session/ses_selected/form",
+                json!({"data":[pending_form("ses_selected")]}),
+            ),
+            Step::json(
+                "/api/session/ses_selected/permission",
+                json!({"data":[pending_permission("ses_selected")]}),
+            ),
+        ]);
+        let (origin, handle) = server(steps, Some("Basic b3BlbmNvZGU6dGVzdA=="));
+        let client = OpenCodeClient::new(&origin, Some("test")).unwrap();
+        let observed = client.observe_session("ses_selected").await.unwrap();
+        assert!(observed.completion.is_none());
+        assert!(!observed.created_by_todograph); // Child is not a fake managed owner.
+        let (sessions, requests) = client
+            .passive_interactions(&["ses_selected".into()])
+            .await
+            .unwrap();
+        assert_eq!(sessions, ["ses_selected"]);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0]["kind"], "form");
+        assert_eq!(requests[0]["id"], "frm_question");
+        assert_eq!(requests[1]["kind"], "permission");
+        assert_eq!(requests[1]["id"], "per_request");
+        assert!(
+            requests
+                .iter()
+                .all(|item| item["sessionID"] == "ses_selected")
+        );
+        handle.join().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn observation_suppresses_todograph_and_hides_old_results_while_busy() {
     for (busy, managed) in [(true, false), (false, true)] {
         let state = observation_session(30, busy, managed);

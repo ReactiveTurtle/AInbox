@@ -7,7 +7,10 @@ use ainbox::{
 };
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
-use sqlx::{ConnectOptions, Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+#[allow(dead_code)]
+#[path = "support/sqlite_fixture.rs"]
+mod native;
+use native::Connection;
 
 const EVENTS: &str = "/v1/integrations/current/events";
 
@@ -104,14 +107,8 @@ impl Fixture {
             .await
             .unwrap()
     }
-    async fn probe(&self) -> SqliteConnection {
-        SqliteConnectOptions::new()
-            .filename(&self.path)
-            .foreign_keys(true)
-            .disable_statement_logging()
-            .connect()
-            .await
-            .unwrap()
+    async fn probe(&self) -> Connection {
+        native::open(&self.path, false).await
     }
     async fn stop(&mut self) {
         self.server.abort();
@@ -132,8 +129,8 @@ fn active(id: &str) -> Value {
 fn obsolete(id: &str) -> Value {
     json!({"state":"obsolete","externalId":id,"reason":"sourceContinued"})
 }
-async fn count(probe: &mut SqliteConnection, query: &str) -> i64 {
-    sqlx::query_scalar(query).fetch_one(probe).await.unwrap()
+async fn count(probe: &Connection, query: &str) -> i64 {
+    native::scalar(probe, query, vec![]).await.unwrap()
 }
 
 #[tokio::test]
@@ -188,23 +185,25 @@ async fn immutable_publish_close_and_scope_preserve_history_and_atomic_admission
     assert_eq!(history["items"][0]["id"], id);
     assert!(history["items"][0]["supersededAtMillis"].is_number());
     assert!(history["items"][0]["readAtMillis"].is_null());
-    let mut probe = f.probe().await;
-    let (closed_at, cancelled_at, reason): (i64, i64, String) = sqlx::query_as(
-        "SELECT n.superseded_at_millis,o.cancelled_at_millis,c.reason FROM notifications n JOIN notification_outbox o ON o.notification_id=n.id JOIN telegram_cleanup_requests c ON c.notification_id=n.id WHERE n.id=?1")
-        .bind(id).fetch_one(&mut probe).await.unwrap();
+    let probe = f.probe().await;
+    let (closed_at, cancelled_at, reason): (i64, i64, String) = probe.call(move |c| c.query_row(
+        "SELECT n.superseded_at_millis,o.cancelled_at_millis,c.reason FROM notifications n JOIN notification_outbox o ON o.notification_id=n.id JOIN telegram_cleanup_requests c ON c.notification_id=n.id WHERE n.id=?1", [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))).await.unwrap();
     assert_eq!(closed_at, cancelled_at);
     assert_eq!(reason, "obsolete");
     assert_eq!(
-        count(&mut probe, "SELECT count(*) FROM telegram_cleanup_requests").await,
+        count(&probe, "SELECT count(*) FROM telegram_cleanup_requests").await,
         1
     );
-    let saved: (String, String) = sqlx::query_as(
-        "SELECT source_ref,obsolete_reason FROM integration_items WHERE notification_id=?1",
-    )
-    .bind(id)
-    .fetch_one(&mut probe)
-    .await
-    .unwrap();
+    let saved: (String, String) = probe
+        .call(move |c| {
+            c.query_row(
+                "SELECT source_ref,obsolete_reason FROM integration_items WHERE notification_id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .await
+        .unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&saved.0).unwrap(),
         event["sourceRef"]
@@ -227,13 +226,10 @@ async fn tombstone_before_publish_survives_restart_and_cannot_be_bypassed_by_old
     let mut choice = legacy.clone();
     choice["options"] = json!([{"id":"yes","label":"Yes"}]);
     assert_eq!(f.post("/v1/requests", &token, &choice).await.status(), 409);
-    let mut probe = f.probe().await;
+    let probe = f.probe().await;
+    assert_eq!(count(&probe, "SELECT count(*) FROM notifications").await, 0);
     assert_eq!(
-        count(&mut probe, "SELECT count(*) FROM notifications").await,
-        0
-    );
-    assert_eq!(
-        count(&mut probe, "SELECT count(*) FROM notification_outbox").await,
+        count(&probe, "SELECT count(*) FROM notification_outbox").await,
         0
     );
     probe.close().await.unwrap();
@@ -254,13 +250,13 @@ async fn tombstone_before_publish_survives_restart_and_cannot_be_bypassed_by_old
             .len(),
         1
     );
-    let mut probe = f.probe().await;
+    let probe = f.probe().await;
     assert_eq!(
-        count(&mut probe, "SELECT count(*) FROM notification_outbox").await,
+        count(&probe, "SELECT count(*) FROM notification_outbox").await,
         0
     );
     assert_eq!(
-        count(&mut probe, "SELECT count(*) FROM telegram_cleanup_requests").await,
+        count(&probe, "SELECT count(*) FROM telegram_cleanup_requests").await,
         0
     );
     probe.close().await.unwrap();
@@ -290,35 +286,29 @@ async fn tombstone_before_publish_survives_restart_and_cannot_be_bypassed_by_old
 async fn outbox_and_cleanup_faults_roll_back_the_whole_lifecycle_transition() {
     let mut f = Fixture::new().await;
     let token = f.register().await;
-    let mut probe = f.probe().await;
-    sqlx::query("CREATE TRIGGER reject_event_outbox BEFORE INSERT ON notification_outbox BEGIN SELECT RAISE(ABORT,'fixture'); END")
-        .execute(&mut probe).await.unwrap();
+    let probe = f.probe().await;
+    native::execute(&probe, "CREATE TRIGGER reject_event_outbox BEFORE INSERT ON notification_outbox BEGIN SELECT RAISE(ABORT,'fixture'); END", vec![]).await.unwrap();
     assert_eq!(
         f.post(EVENTS, &token, &active("atomic")).await.status(),
         503
     );
+    assert_eq!(count(&probe, "SELECT count(*) FROM notifications").await, 0);
     assert_eq!(
-        count(&mut probe, "SELECT count(*) FROM notifications").await,
+        count(&probe, "SELECT count(*) FROM integration_items").await,
         0
     );
-    assert_eq!(
-        count(&mut probe, "SELECT count(*) FROM integration_items").await,
-        0
-    );
-    sqlx::query("DROP TRIGGER reject_event_outbox")
-        .execute(&mut probe)
+    native::execute(&probe, "DROP TRIGGER reject_event_outbox", vec![])
         .await
         .unwrap();
     f.event(&token, &active("atomic"), 201).await;
-    sqlx::query("CREATE TRIGGER reject_event_cleanup BEFORE INSERT ON telegram_cleanup_requests BEGIN SELECT RAISE(ABORT,'fixture'); END")
-        .execute(&mut probe).await.unwrap();
+    native::execute(&probe, "CREATE TRIGGER reject_event_cleanup BEFORE INSERT ON telegram_cleanup_requests BEGIN SELECT RAISE(ABORT,'fixture'); END", vec![]).await.unwrap();
     assert_eq!(
         f.post(EVENTS, &token, &obsolete("atomic")).await.status(),
         503
     );
     assert_eq!(
         count(
-            &mut probe,
+            &probe,
             "SELECT count(*) FROM notifications WHERE superseded_at_millis IS NULL"
         )
         .await,
@@ -326,7 +316,7 @@ async fn outbox_and_cleanup_faults_roll_back_the_whole_lifecycle_transition() {
     );
     assert_eq!(
         count(
-            &mut probe,
+            &probe,
             "SELECT count(*) FROM notification_outbox WHERE cancelled_at_millis IS NULL"
         )
         .await,
@@ -334,19 +324,18 @@ async fn outbox_and_cleanup_faults_roll_back_the_whole_lifecycle_transition() {
     );
     assert_eq!(
         count(
-            &mut probe,
+            &probe,
             "SELECT count(*) FROM integration_items WHERE obsolete_at_millis IS NULL"
         )
         .await,
         1
     );
-    sqlx::query("DROP TRIGGER reject_event_cleanup")
-        .execute(&mut probe)
+    native::execute(&probe, "DROP TRIGGER reject_event_cleanup", vec![])
         .await
         .unwrap();
     f.event(&token, &obsolete("atomic"), 200).await;
     assert_eq!(
-        count(&mut probe, "SELECT count(*) FROM telegram_cleanup_requests").await,
+        count(&probe, "SELECT count(*) FROM telegram_cleanup_requests").await,
         1
     );
     probe.close().await.unwrap();
@@ -390,18 +379,18 @@ async fn concurrent_duplicates_and_publish_close_races_never_leave_an_active_old
         f.event(&token, &active("race"), 200).await["state"],
         "obsolete"
     );
-    let mut probe = f.probe().await;
+    let probe = f.probe().await;
     assert_eq!(
         count(
-            &mut probe,
+            &probe,
             "SELECT count(*) FROM notifications WHERE external_id='race'"
         )
         .await,
         1
     );
-    assert_eq!(count(&mut probe, "SELECT count(*) FROM notifications WHERE external_id='race' AND superseded_at_millis IS NULL").await, 0);
-    assert_eq!(count(&mut probe, "SELECT count(*) FROM notification_outbox o JOIN notifications n ON n.id=o.notification_id WHERE n.external_id='race' AND o.cancelled_at_millis IS NULL").await, 0);
-    assert_eq!(count(&mut probe, "SELECT count(*) FROM notification_outbox o JOIN notifications n ON n.id=o.notification_id WHERE n.external_id='duplicates'").await, 1);
+    assert_eq!(count(&probe, "SELECT count(*) FROM notifications WHERE external_id='race' AND superseded_at_millis IS NULL").await, 0);
+    assert_eq!(count(&probe, "SELECT count(*) FROM notification_outbox o JOIN notifications n ON n.id=o.notification_id WHERE n.external_id='race' AND o.cancelled_at_millis IS NULL").await, 0);
+    assert_eq!(count(&probe, "SELECT count(*) FROM notification_outbox o JOIN notifications n ON n.id=o.notification_id WHERE n.external_id='duplicates'").await, 1);
     probe.close().await.unwrap();
     f.stop().await;
 }
@@ -516,62 +505,41 @@ async fn event_auth_schema_and_body_limits_are_separate_from_open_registration()
 #[tokio::test]
 async fn migration_preserves_existing_cleanup_admissions_and_foreign_key_constraints() {
     let path = file();
-    let mut probe = SqliteConnectOptions::new()
-        .filename(&path)
-        .create_if_missing(true)
-        .foreign_keys(true)
-        .disable_statement_logging()
-        .connect()
-        .await
-        .unwrap();
-    sqlx::query("PRAGMA application_id = 0x41494e42")
-        .execute(&mut probe)
-        .await
-        .unwrap();
-    let migrations = sqlx::migrate!("./migrations/sqlite");
-    sqlx::migrate::Migrator::with_migrations(migrations.iter().take(3).cloned().collect())
-        .run(&mut probe)
-        .await
-        .unwrap();
+    let probe = native::open(&path, false).await;
+    native::old_prefix(&probe, 3).await;
     let token = generate_token().unwrap();
-    sqlx::query("INSERT INTO consumers(id,name,inbox,key_hash,can_read,can_publish) VALUES(1,'old','personal',?1,1,1)")
-        .bind(token_hash(&token)).execute(&mut probe).await.unwrap();
-    sqlx::query("INSERT INTO notifications(id,publisher_id,external_id,title,message,created_at_millis) VALUES(1,1,'one','Old','Read',1),(2,1,'two','Old','Answered',2)")
-        .execute(&mut probe).await.unwrap();
-    sqlx::query("INSERT INTO telegram_cleanup_requests(notification_id,reason) VALUES(1,'read'),(2,'answered')")
-        .execute(&mut probe).await.unwrap();
+    native::execute(&probe, "INSERT INTO consumers(id,name,inbox,key_hash,can_read,can_publish) VALUES(1,'old','personal',?1,1,1)", vec![token_hash(&token).into()]).await.unwrap();
+    native::execute(&probe, "INSERT INTO notifications(id,publisher_id,external_id,title,message,created_at_millis) VALUES(1,1,'one','Old','Read',1),(2,1,'two','Old','Answered',2)", vec![]).await.unwrap();
+    native::execute(&probe, "INSERT INTO telegram_cleanup_requests(notification_id,reason) VALUES(1,'read'),(2,'answered')", vec![]).await.unwrap();
     probe.close().await.unwrap();
     let db = SqliteInbox::open(&path).await.unwrap();
-    let mut probe = SqliteConnectOptions::new()
-        .filename(&path)
-        .foreign_keys(true)
-        .disable_statement_logging()
-        .connect()
-        .await
-        .unwrap();
-    let reasons: Vec<String> =
-        sqlx::query_scalar("SELECT reason FROM telegram_cleanup_requests ORDER BY notification_id")
-            .fetch_all(&mut probe)
-            .await
-            .unwrap();
+    let probe = native::open(&path, false).await;
+    let reasons: Vec<String> = native::scalars(
+        &probe,
+        "SELECT reason FROM telegram_cleanup_requests ORDER BY notification_id",
+    )
+    .await
+    .unwrap();
     assert_eq!(reasons, vec!["read", "answered"]);
     assert_eq!(
-        count(&mut probe, "SELECT count(*) FROM pragma_foreign_key_check").await,
+        count(&probe, "SELECT count(*) FROM pragma_foreign_key_check").await,
         0
     );
     assert!(
-        sqlx::query(
-            "INSERT INTO telegram_cleanup_requests(notification_id,reason) VALUES(99,'obsolete')"
+        native::execute(
+            &probe,
+            "INSERT INTO telegram_cleanup_requests(notification_id,reason) VALUES(99,'obsolete')",
+            vec![],
         )
-        .execute(&mut probe)
         .await
         .is_err()
     );
     assert!(
-        sqlx::query(
-            "UPDATE telegram_cleanup_requests SET reason='unknown' WHERE notification_id=1"
+        native::execute(
+            &probe,
+            "UPDATE telegram_cleanup_requests SET reason='unknown' WHERE notification_id=1",
+            vec![],
         )
-        .execute(&mut probe)
         .await
         .is_err()
     );

@@ -1,0 +1,357 @@
+<section class="telegram-settings" aria-labelledby="telegram-setup-title" [attr.aria-busy]="busy()">
+  <div class="heading">
+    <div>
+      <p class="eyebrow">Личный канал уведомлений</p>
+      <h2 id="telegram-setup-title">Подключение Telegram</h2>
+    </div>
+    <button type="button" class="secondary" (click)="refresh()" [disabled]="busy()">
+      Обновить статус
+    </button>
+  </div>
+  <p class="intro">
+    Бот отправляет уведомления в ваш личный чат. Выбирать сессии повторно здесь не нужно.
+  </p>
+  @if (error()) {
+    <p class="message error" role="alert">{{ error() }}</p>
+  }
+  @if (notice()) {
+    <p class="message success" role="status">{{ notice() }}</p>
+  }
+  @if (view()?.connection === 'notConfigured') {
+    <p class="message warning">
+      Фоновый Telegram-адаптер ещё не подготовлен. Сначала установите и свяжите его с AInbox;
+      вводить служебные ключи в браузере не нужно.
+    </p>
+  } @else if (view()?.connection === 'unavailable') {
+    <p class="message warning">
+      Фоновый адаптер недоступен. Состояние бота и доставки сейчас не подтверждено; прежние
+      настройки не сбрасываются.
+    </p>
+  } @else if (setup(); as setup) {
+    <ol class="steps" aria-label="Этапы подключения Telegram">
+      <li [class.done]="!!setup.bot">
+        <span aria-hidden="true">{{ setup.bot ? '✓' : '1' }}</span>Бот
+      </li>
+      <li [class.done]="!!setup.recipient">
+        <span aria-hidden="true">{{ setup.recipient ? '✓' : '2' }}</span>Личный чат
+      </li>
+      <li [class.done]="!!setup.delivery?.enabled">
+        <span aria-hidden="true">{{ setup.delivery?.enabled ? '✓' : '3' }}</span>Доставка
+      </li>
+    </ol>
+    <div class="setup-grid">
+      <section class="setup-card" aria-labelledby="telegram-bot-title">
+        <div class="card-heading">
+          <h3 id="telegram-bot-title">1. Бот</h3>
+          <span class="badge" [class.ready]="!!setup.bot">{{
+            setup.bot ? 'Настроен' : 'Нужен токен'
+          }}</span>
+        </div>
+        @if (!setup.bot) {
+          <form (submit)="$event.preventDefault(); connect(token)">
+            <label for="telegram-bot-token">Токен бота из BotFather</label>
+            <div class="input-row">
+              <input
+                #token
+                id="telegram-bot-token"
+                type="password"
+                required
+                maxlength="256"
+                autocomplete="off"
+                spellcheck="false"
+                [disabled]="busy()"
+              />
+              <button type="submit" [disabled]="busy()">Подключить бота</button>
+            </div>
+            <p class="muted">
+              Токен защищён Windows Credential Manager. Его не нужно передавать агенту; после
+              отправки поле очищается.
+            </p>
+          </form>
+        } @else {
+          <p class="identity">
+            <strong>{{ setup.bot.name }}</strong><a
+              [href]="'https://t.me/' + setup.bot.username"
+              target="_blank"
+              rel="noopener noreferrer"
+              >&#64;{{ setup.bot.username }}</a
+            >
+          </p>
+          <p class="muted">Токен сохранён. Повторно вводить его не нужно.</p>
+          @if (setup.registration !== 'registered') {
+            <p class="message warning">
+              Подключение к AInbox ещё не подтверждено. Неизвестный результат не создаёт новую
+              регистрацию автоматически.
+            </p>
+            <button type="button" (click)="register()" [disabled]="busy()">
+              {{
+                setup.registration === 'notRegistered'
+                  ? 'Завершить подключение'
+                  : 'Проверить подключение'
+              }}
+            </button>
+          }
+        }
+      </section>
+      <section class="setup-card" aria-labelledby="telegram-chat-title">
+        <div class="card-heading">
+          <h3 id="telegram-chat-title">2. Личный чат</h3>
+          <span class="badge" [class.ready]="!!setup.recipient">{{
+            setup.recipient ? 'Подтверждён' : 'Нужна привязка'
+          }}</span>
+        </div>
+        @if (setup.recipient; as recipient) {
+          <h4>Получатель подтверждён</h4>
+          <p class="identity">
+            <strong>{{ recipient.name }}</strong>
+          </p>
+          <p class="muted">Уведомления отправляются только в этот личный чат.</p>
+        } @else if (!setup.bot) {
+          <p class="muted">
+            Сначала подключите бота. Затем подтвердите свой личный чат одноразовой командой.
+          </p>
+        } @else {
+          <h4>Подтвердите личный чат в боте</h4>
+          <p class="message warning">
+            Используйте отдельного бота. Другие polling-потребители должны быть остановлены; AInbox
+            не удаляет webhook и не перехватывает бота.
+          </p>
+          <label class="checkbox"
+            ><input
+              #ownershipInput
+              type="checkbox"
+              [checked]="ownership()"
+              (change)="ownership.set(ownershipInput.checked)"
+              [disabled]="busy()"
+            />Другие polling-потребители остановлены; разрешаю получать обновления этого бота для
+            привязки.</label
+          >
+          <button type="button" (click)="begin()" [disabled]="busy() || !ownership()">
+            {{ setup.pairingId ? 'Получить новый код' : 'Получить код подтверждения' }}
+          </button>
+          @if (setup.pairingId) {
+            <p class="muted">
+              Код действует до {{ setup.pairingExpiresAt | date: 'HH:mm:ss' }}. Новый код отменяет
+              предыдущий.
+            </p>
+            @if (command()) {
+              <p>Отправьте эту команду боту в личном чате:</p>
+              <pre data-testid="pairing-command"><code>{{ command() }}</code></pre>
+            } @else {
+              <p>После обновления страницы неполученный код нужно выпустить заново.</p>
+            }
+            @if (setup.candidate; as candidate) {
+              <p>
+                Код получен от <strong>{{ candidate.name }}</strong> · user ID
+                {{ candidate.userId }} · chat ID {{ candidate.chatId }}.
+              </p>
+              <button type="button" (click)="confirm()" [disabled]="busy()">
+                Подтвердить этого получателя
+              </button>
+            } @else {
+              <button type="button" (click)="check()" [disabled]="busy()">
+                Я отправил команду — проверить
+              </button>
+              <p class="muted">Проверка ждёт сообщение до 10 секунд.</p>
+            }
+          }
+        }
+      </section>
+      <section class="setup-card delivery-card" aria-labelledby="telegram-delivery-title">
+        <div class="card-heading">
+          <h3 id="telegram-delivery-title">3. Доставка уведомлений</h3>
+          <span class="badge" [class.ready]="!!setup.delivery?.enabled">{{
+            setup.delivery?.enabled ? 'Включена' : setup.delivery ? 'Приостановлена' : 'Не включена'
+          }}</span>
+        </div>
+        <p class="selection-note">
+          <strong>Сессии выбираются в OpenCode</strong
+          ><span
+            >В правой панели нужной сессии включите «Уведомлять о завершении». Здесь настраивается
+            только доставка в Telegram.</span
+          >
+        </p>
+        @if (!setup.recipient) {
+          <p class="muted">Доставка станет доступна после подтверждения личного чата.</p>
+        } @else {
+          @if (!grantsReady()) {
+            <p class="muted">
+              Права чтения ещё не подтверждены. Если проверка не завершилась, обновите статус.
+            </p>
+          } @else if (!inboxes().length) {
+            <p>
+              Пока нет подключённых источников. Добавьте источник в общем разделе
+              <a href="#integrations">«Источники»</a>.
+            </p>
+          } @else if (accessNeeded()) {
+            <label class="checkbox consent"
+              ><input
+                #access
+                type="checkbox"
+                [checked]="accessConfirmed()"
+                (change)="accessConfirmed.set(access.checked)"
+                [disabled]="busy()"
+              />Разрешаю Telegram читать обращения текущих источников, включая историю.</label
+            >
+          } @else {
+            <p class="access-ready">✓ Доступ к текущим источникам разрешён.</p>
+          }
+          <p class="muted">
+            Старую историю не рассылаем: уведомления отправляются только после включения. Новым
+            регистрациям источников доступ нужно разрешать отдельно.
+          </p>
+          <div class="actions">
+            @if (!setup.delivery?.enabled || accessNeeded()) {
+              <button
+                type="button"
+                (click)="enable()"
+                [disabled]="
+                  busy() ||
+                  !grantsReady() ||
+                  !inboxes().length ||
+                  (accessNeeded() && !accessConfirmed()) ||
+                  setup.registration !== 'registered'
+                "
+              >
+                {{ accessNeeded() ? 'Разрешить доступ и включить' : 'Включить доставку' }}
+              </button>
+            }
+            <button
+              type="button"
+              class="secondary"
+              (click)="pause()"
+              [disabled]="busy() || !setup.delivery?.enabled"
+            >
+              Приостановить доставку
+            </button>
+          </div>
+          <div class="delivery-status" aria-label="Состояние доставки">
+            <p>
+              <span class="muted">Доставщик</span
+              ><strong>{{
+                view()?.status?.worker?.active ? 'Работает' : 'Не работает или ожидает настройки'
+              }}</strong>
+            </p>
+            <p>
+              <span class="muted">Отправлено частей</span
+              ><strong>{{ setup.delivery?.sent ?? 0 }}</strong>
+            </p>
+            <p>
+              <span class="muted">Ожидают отправки</span
+              ><strong>{{ setup.delivery?.pending ?? 0 }}</strong>
+            </p>
+          </div>
+          @if (view()?.status?.worker?.lastError) {
+            <p class="message warning">
+              Доставщик сообщил об ошибке. Проверьте права и доступность; сохранённая настройка сама
+              по себе не доказывает доставку.
+            </p>
+          }
+          @if (setup.delivery?.unknown) {
+            <p class="message warning">
+              Неизвестных исходов уведомлений: {{ setup.delivery?.unknown }}. Автоматически не
+              повторяем.
+            </p>
+          }
+          <p class="muted">
+            Ответ на итог — новое поручение в исходную сессию. Вопросы и запросы разрешений пока не
+            подключены. Доставка не означает прочтение человеком.
+          </p>
+          @if (!setup.delivery?.repliesEnabled) {
+            <label class="checkbox consent"
+              ><input
+                #replyConsentInput
+                type="checkbox"
+                [checked]="replyConsent()"
+                (change)="replyConsent.set(replyConsentInput.checked)"
+                [disabled]="busy()"
+              />
+              Разрешаю ответы на итоги текущих источников и получение сообщений этого бота. Другие
+              polling-потребители остановлены.
+            </label>
+            <button
+              type="button"
+              (click)="replies(true)"
+              [disabled]="busy() || !grantsReady() || !replyConsent() || !setup.delivery?.enabled"
+            >
+              Включить ответы на итоги
+            </button>
+          } @else {
+            <p class="access-ready">
+              ✓ Ответы на итоги включены. Отправьте reply на сообщение бота.
+            </p>
+            <button type="button" class="secondary" (click)="replies(false)" [disabled]="busy()">
+              Отключить ответы
+            </button>
+          }
+        }
+      </section>
+      @if (setup.recipient) {
+        <section class="setup-card test-card" aria-labelledby="telegram-test-title">
+          <h3 id="telegram-test-title">Проверка сообщения</h3>
+          <p>
+            Тест проверяет связь с ботом, но не включает обычные уведомления. Для них включите
+            доставку выше.
+          </p>
+          @if (setup.delivery?.lastTest; as test) {
+            <p class="test-result" [class.access-ready]="test.outcome === 'sent'">
+              {{
+                test.outcome === 'sent'
+                  ? '✓ Telegram принял тестовое сообщение'
+                  : test.outcome === 'unknown' || test.outcome === 'sending'
+                    ? 'Исход теста не подтверждён'
+                    : test.outcome === 'rateLimited'
+                      ? 'Telegram просит подождать'
+                      : 'Тестовое сообщение отклонено'
+              }}.
+            </p>
+          }
+          @if (testUncertain()) {
+            <p class="message warning">
+              Сначала проверьте чат. Повтор того же запроса не создаёт вторую отправку; новый тест
+              может оказаться дублем.
+            </p>
+            <label class="checkbox"
+              ><input
+                #newTest
+                type="checkbox"
+                [checked]="newTestConfirmed()"
+                (change)="newTestConfirmed.set(newTest.checked)"
+                [disabled]="busy()"
+              />Я проверил чат и явно разрешаю новый тест с возможным дублем.</label
+            >
+          }
+          <button type="button" class="secondary" (click)="test()" [disabled]="busy()">
+            {{
+              newTestConfirmed()
+                ? 'Отправить новый тест — возможен дубль'
+                : testUncertain()
+                  ? 'Повторить запрос того же теста'
+                  : 'Отправить тестовое сообщение'
+            }}
+          </button>
+        </section>
+      }
+    </div>
+    <details class="technical-details">
+      <summary>Технические сведения</summary>
+      <dl>
+        <dt>Регистрация Telegram</dt>
+        <dd>{{ setup.consumerId ?? 'Не создана' }}</dd>
+        @if (setup.bot) {
+          <dt>ID бота</dt>
+          <dd>{{ setup.bot.id }}</dd>
+        }
+        @if (setup.recipient) {
+          <dt>Telegram user ID</dt>
+          <dd>{{ setup.recipient.userId }}</dd>
+          <dt>Личный chat ID</dt>
+          <dd>{{ setup.recipient.chatId }}</dd>
+        }
+      </dl>
+    </details>
+  }
+  @if (busy()) {
+    <p class="muted" aria-live="polite">Выполняем запрос…</p>
+  }
+</section>

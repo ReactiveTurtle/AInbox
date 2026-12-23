@@ -1,0 +1,2 @@
+# Preserve published source bytes for archive-provenance checks on Windows too.
+* -text

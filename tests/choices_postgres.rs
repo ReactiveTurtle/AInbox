@@ -1,4 +1,5 @@
 //! Explicitly authorized dedicated ainbox_test only. No Telegram worker or OpenCode adapter is started.
+#![cfg(feature = "legacy-postgres")]
 use ainbox::{
     choices::*,
     inbox::NotificationDraft,

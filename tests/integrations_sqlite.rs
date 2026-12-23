@@ -5,7 +5,9 @@ use ainbox::{
 };
 use reqwest::{Client, Method, Response};
 use serde_json::{Value, json};
-use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};
+#[allow(dead_code)]
+#[path = "support/sqlite_fixture.rs"]
+mod native;
 use std::{
     path::PathBuf,
     sync::{
@@ -216,7 +218,9 @@ async fn open_registration_is_atomic_scoped_private_revocable_and_restart_safe()
     assert_eq!(info["id"], one["id"]);
     assert_eq!(info["name"], draft["name"]);
     assert_eq!(info["apiBaseUrl"], format!("{provider}/"));
-    assert_eq!(info.as_object().unwrap().len(), 4);
+    assert_eq!(info.as_object().unwrap().len(), 6);
+    assert_eq!(info["includeChildSessions"], false);
+    assert_eq!(info["enabledSinceMillis"], Value::Null);
     assert!(info.get("token").is_none());
     assert!(info.get("keyHash").is_none());
     let notice = json!({"externalId":"same-event","title":"Done","message":"Exact reply 😀","sessionId":null});
@@ -350,24 +354,24 @@ async fn open_registration_is_atomic_scoped_private_revocable_and_restart_safe()
             .as_object()
             .unwrap()
             .keys()
-            .all(|path| !path.contains("native-permission") && !path.contains("completion"))
+            .all(|path| !path.contains("native-permission")
+                && (!path.contains("completion")
+                    || path == "/v1/producers/current/completion-policy"))
     );
-    let mut probe = SqliteConnectOptions::new()
-        .filename(&path)
-        .read_only(true)
-        .disable_statement_logging()
-        .connect()
-        .await
-        .unwrap();
+    assert!(spec["paths"]["/v1/producers/current/completion-policy"]["get"].is_object());
+    assert!(spec["paths"]["/v1/producers/current/completion-policy"]["put"].is_null());
+    let probe = native::open(&path, true).await;
     assert_eq!(
-        sqlx::query_scalar::<_, Vec<u8>>("SELECT key_hash FROM consumers WHERE id=?1")
-            .bind(one["id"].as_i64().unwrap())
-            .fetch_one(&mut probe)
-            .await
-            .unwrap(),
+        native::scalar::<Vec<u8>>(
+            &probe,
+            "SELECT key_hash FROM consumers WHERE id=?1",
+            vec![one["id"].as_i64().unwrap().into()]
+        )
+        .await
+        .unwrap(),
         token_hash(token)
     );
-    assert!(sqlx::query_scalar::<_, bool>("SELECT (SELECT inbox FROM consumers WHERE id=?1) <> (SELECT inbox FROM consumers WHERE id=?2)").bind(one["id"].as_i64().unwrap()).bind(two["id"].as_i64().unwrap()).fetch_one(&mut probe).await.unwrap());
+    assert!(native::scalar::<bool>(&probe, "SELECT (SELECT inbox FROM consumers WHERE id=?1) <> (SELECT inbox FROM consumers WHERE id=?2)", vec![one["id"].as_i64().unwrap().into(), two["id"].as_i64().unwrap().into()]).await.unwrap());
     probe.close().await.unwrap();
     assert_eq!(
         call(
@@ -475,13 +479,8 @@ async fn failed_registration_leaves_no_key_and_legacy_router_does_not_expose_it(
     );
     server.abort();
     let _ = server.await;
-    let mut probe = SqliteConnectOptions::new()
-        .filename(&path)
-        .disable_statement_logging()
-        .connect()
-        .await
-        .unwrap();
-    sqlx::query("CREATE TRIGGER reject_registration BEFORE INSERT ON integrations BEGIN SELECT RAISE(ABORT,'fixture'); END").execute(&mut probe).await.unwrap();
+    let probe = native::open(&path, false).await;
+    native::execute(&probe, "CREATE TRIGGER reject_registration BEFORE INSERT ON integrations BEGIN SELECT RAISE(ABORT,'fixture'); END", vec![]).await.unwrap();
     let (base, server) = serve(db.clone(), true).await;
     assert_eq!(
         call(
@@ -497,21 +496,18 @@ async fn failed_registration_leaves_no_key_and_legacy_router_does_not_expose_it(
         503
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM consumers")
-            .fetch_one(&mut probe)
+        native::scalar::<i64>(&probe, "SELECT count(*) FROM consumers", vec![])
             .await
             .unwrap(),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM integrations")
-            .fetch_one(&mut probe)
+        native::scalar::<i64>(&probe, "SELECT count(*) FROM integrations", vec![])
             .await
             .unwrap(),
         0
     );
-    sqlx::query("DROP TRIGGER reject_registration")
-        .execute(&mut probe)
+    native::execute(&probe, "DROP TRIGGER reject_registration", vec![])
         .await
         .unwrap();
     let results = futures_util::future::join_all((0..4).map(|_| {
@@ -527,15 +523,13 @@ async fn failed_registration_leaves_no_key_and_legacy_router_does_not_expose_it(
     .await;
     assert!(results.iter().all(|r| r.status() == 201));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM consumers")
-            .fetch_one(&mut probe)
+        native::scalar::<i64>(&probe, "SELECT count(*) FROM consumers", vec![])
             .await
             .unwrap(),
         4
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM integrations")
-            .fetch_one(&mut probe)
+        native::scalar::<i64>(&probe, "SELECT count(*) FROM integrations", vec![])
             .await
             .unwrap(),
         4

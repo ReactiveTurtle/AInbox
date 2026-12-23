@@ -5,7 +5,20 @@ edition = "2024"
 rust-version = "1.94"
 publish = false
 
+[workspace]
+members = ["integrations/telegram"]
+default-members = ["."]
+resolver = "3"
+
+[dev-dependencies]
+ainbox-telegram = { path = "integrations/telegram" }
+
+[features]
+default = []
+legacy-postgres = ["dep:sqlx"]
+
 [dependencies]
+argon2 = "=0.6.0"
 file-rotate = "0.9.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "form", "tokio"] }
 eventsource-stream = "0.2.3"
@@ -15,7 +28,9 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "n
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "sqlite", "tls-native-tls", "migrate", "macros"] }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
+tokio-rusqlite = { version = "=0.10.0", default-features = false, features = ["bundled"] }
+sqlx = { version = "=0.9.1", optional = true, default-features = false, features = ["runtime-tokio", "postgres", "tls-native-tls", "migrate", "macros"] }
 tokio = { version = "1.54.1", features = ["macros", "rt", "time", "net", "signal", "sync"] }
 tower-http = { version = "0.6.11", default-features = false, features = ["fs"] }
 utoipa = { version = "6.0.0", default-features = false, features = ["macros"] }
@@ -23,3 +38,8 @@ utoipa-swagger-ui = { version = "10.0.2", default-features = false, features = [
 
 [target.'cfg(windows)'.dependencies]
 keyring = "4.2.0"
+
+[patch.crates-io]
+# Tokio already supplies SQLx's semaphore; do not build the unused parking_lot branch.
+# Pinned upstream source and the manifest-only patch are documented alongside it.
+sqlx-core = { path = "vendor/sqlx-core" }

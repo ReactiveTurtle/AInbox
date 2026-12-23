@@ -1,11 +1,10 @@
-param([string]$Origin = 'http://127.0.0.1:5218', [string]$ExecutablePath)
+param([string]$Origin = 'http://127.0.0.1:5220', [string]$ExecutablePath)
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
 $uri = [Uri]$Origin
 if ($uri.Scheme -ne 'http' -or $uri.Host -ne '127.0.0.1' -or $uri.IsDefaultPort -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $Origin.EndsWith('/') -or $uri.AbsolutePath -ne '/') { throw 'Select http://127.0.0.1:port without trailing slash.' }
 $chrome = @((Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'), (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'), (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $chrome) { throw 'Google Chrome is not installed; no other browser was started.' }
-$executable = if ($ExecutablePath) { (Resolve-Path -LiteralPath $ExecutablePath -ErrorAction Stop).Path } else { Join-Path $root 'target/debug/ainbox.exe' }
+$executable = if ($ExecutablePath) { (Resolve-Path -LiteralPath $ExecutablePath -ErrorAction Stop).Path } else { Join-Path $env:LOCALAPPDATA 'AInbox/app/ainbox.exe' }
 if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { throw 'The selected AInbox executable does not exist.' }
 $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $uri.Port -State Listen -ErrorAction Stop)
 if ($listeners.Count -ne 1) { throw 'A single owned AInbox listener is required before granting settings access.' }

@@ -1,4 +1,4 @@
-import { Component, DestroyRef, inject, output, signal } from '@angular/core';
+import { Component, DestroyRef, inject, input, output, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -26,6 +26,7 @@ export interface Settings {
   styleUrl: './telegram-settings.scss',
 })
 export class TelegramSettings {
+  readonly adapterOnly = input(false);
   readonly accessChanged = output<boolean>();
   readonly settingsChanged = output<Settings>();
   private readonly http = inject(HttpClient);

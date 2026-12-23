@@ -134,51 +134,53 @@
           }
         }
       </details>
-      <details class="delivery-settings">
-        <summary>
-          Автоматическая доставка — {{ settings()?.deliveryEnabled ? 'включена' : 'остановлена' }}
-        </summary>
-        <p class="muted">Выберите сессии, обращения которых нужно отслеживать.</p>
-        @if (settings()?.unknown) {
-          <p class="warning">
-            Неподтверждённых доставок: {{ settings()?.unknown }}. Проверьте чат перед повторной
-            отправкой.
-          </p>
-        }
-        <button (click)="load()" type="button" [disabled]="busy()">Выбрать сессии</button>
-        @for (s of choices(); track s.id) {
+      @if (!adapterOnly()) {
+        <details class="delivery-settings">
+          <summary>
+            Автоматическая доставка — {{ settings()?.deliveryEnabled ? 'включена' : 'остановлена' }}
+          </summary>
+          <p class="muted">Выберите сессии, обращения которых нужно отслеживать.</p>
+          @if (settings()?.unknown) {
+            <p class="warning">
+              Неподтверждённых доставок: {{ settings()?.unknown }}. Проверьте чат перед повторной
+              отправкой.
+            </p>
+          }
+          <button (click)="load()" type="button" [disabled]="busy()">Выбрать сессии</button>
+          @for (s of choices(); track s.id) {
+            <label class="checkbox"
+              ><input
+                #c
+                type="checkbox"
+                [disabled]="busy() || s.managed"
+                [checked]="selected().includes(s.id)"
+                (change)="toggle(s.id, c.checked)"
+              />
+              {{ s.title }}</label
+            >
+          }
           <label class="checkbox"
             ><input
-              #c
+              #a
               type="checkbox"
-              [disabled]="busy() || s.managed"
-              [checked]="selected().includes(s.id)"
-              (change)="toggle(s.id, c.checked)"
+              [checked]="all()"
+              [disabled]="busy()"
+              (change)="all.set(a.checked)"
             />
-            {{ s.title }}</label
+            Все сессии</label
           >
-        }
-        <label class="checkbox"
-          ><input
-            #a
-            type="checkbox"
-            [checked]="all()"
-            [disabled]="busy()"
-            (change)="all.set(a.checked)"
-          />
-          Все сессии</label
-        >
-        <div class="actions">
-          <button
-            (click)="enable()"
-            type="button"
-            [disabled]="busy() || !settings()?.recipient || (!selected().length && !all())"
-          >
-            Включить
-          </button>
-          <button (click)="pause()" type="button" [disabled]="busy()">Остановить</button>
-        </div>
-      </details>
+          <div class="actions">
+            <button
+              (click)="enable()"
+              type="button"
+              [disabled]="busy() || !settings()?.recipient || (!selected().length && !all())"
+            >
+              Включить
+            </button>
+            <button (click)="pause()" type="button" [disabled]="busy()">Остановить</button>
+          </div>
+        </details>
+      }
     }
     @if (busy()) {
       <p aria-live="polite">Выполняем запрос…</p>

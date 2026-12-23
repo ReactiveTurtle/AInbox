@@ -1,6 +1,7 @@
 //! Immutable source snapshots and terminal obsolescence, without native source types.
 use serde::{Deserialize, Serialize};
 
+use super::questions::Question;
 use crate::inbox::{NotificationDraft, single_line};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -41,6 +42,26 @@ impl SourceReference {
     }
 }
 
+/// Explicit successful execution marker, never inferred from source names or IDs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Completion {}
+
+impl<'de> Deserialize<'de> for Completion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A derived empty struct also accepts an empty JSON array. This marker
+        // deliberately accepts only the contract's empty object, not [] or null.
+        let fields =
+            std::collections::BTreeMap::<String, serde::de::IgnoredAny>::deserialize(deserializer)?;
+        if fields.is_empty() {
+            Ok(Self {})
+        } else {
+            Err(serde::de::Error::custom(
+                "completion must be an empty object",
+            ))
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ObsoleteReason {
@@ -72,13 +93,46 @@ pub enum IntegrationEvent {
         title: String,
         message: String,
         #[serde(rename = "sourceRef")]
-        source_ref: Option<SourceReference>,
+        source_ref: Option<Box<SourceReference>>,
+        /// Read-only question snapshot. Requires sourceRef.requestId; not permission to reply.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "question_if_present"
+        )]
+        #[schema(value_type = Question)]
+        question: Option<Question>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "completion_if_present"
+        )]
+        completion: Option<Completion>,
+        #[serde(
+            default,
+            rename = "sessionTitle",
+            skip_serializing_if = "Option::is_none"
+        )]
+        session_title: Option<String>,
     },
     Obsolete {
         #[serde(rename = "externalId")]
         external_id: String,
         reason: ObsoleteReason,
     },
+}
+
+// Missing means a text event. Explicit null is not a typed question object.
+fn question_if_present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Question>, D::Error> {
+    Question::deserialize(deserializer).map(Some)
+}
+
+fn completion_if_present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Completion>, D::Error> {
+    Completion::deserialize(deserializer).map(Some)
 }
 
 impl IntegrationEvent {
@@ -95,12 +149,48 @@ impl IntegrationEvent {
                 title,
                 message,
                 source_ref,
+                question,
+                completion,
+                session_title,
             } => {
                 if message.contains('\0') {
                     return Err("message must not contain NUL");
                 }
                 if let Some(reference) = &source_ref {
                     reference.validate()?;
+                }
+                if let Some(question) = &question {
+                    if source_ref
+                        .as_ref()
+                        .and_then(|reference| reference.request_id.as_ref())
+                        .is_none()
+                    {
+                        return Err("Question requires sourceRef.requestId");
+                    }
+                    question.validate()?;
+                }
+                if completion.is_some()
+                    && (question.is_some()
+                        || source_ref.as_ref().is_none_or(|reference| {
+                            reference.session_id.is_none()
+                                || reference.message_id.is_none()
+                                || reference.request_id.is_some()
+                        }))
+                {
+                    return Err(
+                        "Completion requires exact session/message references and no question/request",
+                    );
+                }
+                if let Some(title) = &session_title
+                    && (title.trim().is_empty()
+                        || !single_line(title, 240)
+                        || source_ref
+                            .as_ref()
+                            .is_none_or(|reference| reference.session_id.is_none()))
+                {
+                    return Err(
+                        "sessionTitle requires a session reference and 1-240 characters without controls",
+                    );
                 }
                 let draft = NotificationDraft {
                     external_id,
@@ -114,6 +204,9 @@ impl IntegrationEvent {
                     title: draft.title,
                     message: draft.message,
                     source_ref,
+                    question,
+                    completion,
+                    session_title,
                 })
             }
             Self::Obsolete {

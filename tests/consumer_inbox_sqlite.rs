@@ -8,7 +8,10 @@ use ainbox::{
 };
 use reqwest::{Client, Method, Response};
 use serde_json::{Value, json};
-use sqlx::{ConnectOptions, Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+#[allow(dead_code)]
+#[path = "support/sqlite_fixture.rs"]
+mod native;
+use native::Connection;
 
 const FEED: &str = "/v1/consumer/inbox";
 
@@ -83,14 +86,8 @@ impl Fixture {
         assert_eq!(response.headers()["cache-control"], "no-store");
         response
     }
-    async fn probe(&self) -> SqliteConnection {
-        SqliteConnectOptions::new()
-            .filename(&self.path)
-            .foreign_keys(true)
-            .disable_statement_logging()
-            .connect()
-            .await
-            .unwrap()
+    async fn probe(&self) -> Connection {
+        native::open(&self.path, false).await
     }
     async fn source(&self) -> Source {
         let response: Value = self
@@ -106,12 +103,14 @@ impl Fixture {
             .await
             .unwrap();
         let id = response["id"].as_i64().unwrap();
-        let mut probe = self.probe().await;
-        let inbox = sqlx::query_scalar("SELECT inbox FROM consumers WHERE id=?1")
-            .bind(id)
-            .fetch_one(&mut probe)
-            .await
-            .unwrap();
+        let probe = self.probe().await;
+        let inbox = native::scalar(
+            &probe,
+            "SELECT inbox FROM consumers WHERE id=?1",
+            vec![id.into()],
+        )
+        .await
+        .unwrap();
         probe.close().await.unwrap();
         Source {
             id,
@@ -148,10 +147,11 @@ fn grant(source: &Source, can_mark_read: bool) -> InboxGrant {
     InboxGrant {
         inbox: source.inbox.clone(),
         can_mark_read,
+        ..InboxGrant::default()
     }
 }
-async fn scalar(probe: &mut SqliteConnection, sql: &str) -> i64 {
-    sqlx::query_scalar(sql).fetch_one(probe).await.unwrap()
+async fn scalar(probe: &Connection, sql: &str) -> i64 {
+    native::scalar(probe, sql, vec![]).await.unwrap()
 }
 
 #[tokio::test]
@@ -182,7 +182,7 @@ async fn independent_consumer_keys_read_exact_grants_and_cannot_be_used_as_publi
     assert_eq!(entry["state"], "active");
     assert_eq!(entry["canMarkRead"], true);
     assert!(entry["readAtMillis"].is_null());
-    assert_eq!(entry.as_object().unwrap().len(), 9);
+    assert_eq!(entry.as_object().unwrap().len(), 10);
     for (method, path, body) in [
         (Method::GET, "/v1/inbox".to_owned(), None),
         (Method::GET, "/v1/integrations/current".to_owned(), None),
@@ -239,17 +239,19 @@ async fn independent_consumer_keys_read_exact_grants_and_cannot_be_used_as_publi
         original["items"][0]["readAtMillis"].is_null(),
         "GET does not mark read"
     );
-    let mut probe = f.probe().await;
+    let probe = f.probe().await;
     assert_eq!(
-        sqlx::query_scalar::<_, Vec<u8>>("SELECT key_hash FROM inbox_clients WHERE id=?1")
-            .bind(reader.id)
-            .fetch_one(&mut probe)
-            .await
-            .unwrap(),
+        native::scalar::<Vec<u8>>(
+            &probe,
+            "SELECT key_hash FROM inbox_clients WHERE id=?1",
+            vec![reader.id.into()]
+        )
+        .await
+        .unwrap(),
         token_hash(&reader.token)
     );
     assert_eq!(
-        scalar(&mut probe, "SELECT count(*) FROM notifications").await,
+        scalar(&probe, "SELECT count(*) FROM notifications").await,
         2
     );
     probe.close().await.unwrap();
@@ -460,7 +462,8 @@ async fn owner_provisioning_is_atomic_and_ordinary_clients_cannot_issue_keys_or_
             "Viewer",
             &[InboxGrant {
                 inbox: "*".into(),
-                can_mark_read: true
+                can_mark_read: true,
+                ..InboxGrant::default()
             }]
         )
         .await,
@@ -471,9 +474,9 @@ async fn owner_provisioning_is_atomic_and_ordinary_clients_cannot_issue_keys_or_
             .await,
         Err(ServiceError::Invalid(_))
     ));
-    let mut probe = f.probe().await;
+    let probe = f.probe().await;
     assert_eq!(
-        scalar(&mut probe, "SELECT count(*) FROM inbox_clients").await,
+        scalar(&probe, "SELECT count(*) FROM inbox_clients").await,
         0
     );
     let reader =
@@ -485,14 +488,15 @@ async fn owner_provisioning_is_atomic_and_ordinary_clients_cannot_issue_keys_or_
             reader.id,
             &[InboxGrant {
                 inbox: "unknown".into(),
-                can_mark_read: true
+                can_mark_read: true,
+                ..InboxGrant::default()
             }]
         )
         .await,
         Err(ServiceError::NotFound)
     ));
     assert_eq!(
-        scalar(&mut probe, "SELECT count(*) FROM inbox_client_grants").await,
+        scalar(&probe, "SELECT count(*) FROM inbox_client_grants").await,
         1
     );
     for path in [
@@ -616,9 +620,8 @@ async fn failed_read_cleanup_rolls_back_the_shared_receipt_and_does_not_close_or
         f.db.admin_create_inbox_client("Channel", &[grant(&one, true)])
             .await
             .unwrap();
-    let mut probe = f.probe().await;
-    sqlx::query("CREATE TRIGGER reject_consumer_cleanup BEFORE INSERT ON telegram_cleanup_requests BEGIN SELECT RAISE(ABORT,'fixture'); END")
-        .execute(&mut probe).await.unwrap();
+    let probe = f.probe().await;
+    native::execute(&probe, "CREATE TRIGGER reject_consumer_cleanup BEFORE INSERT ON telegram_cleanup_requests BEGIN SELECT RAISE(ABORT,'fixture'); END", vec![]).await.unwrap();
     let path = format!("{FEED}/{}/read", text["id"]);
     assert_eq!(
         f.call(Method::PUT, &path, &reader.token, None)
@@ -629,7 +632,7 @@ async fn failed_read_cleanup_rolls_back_the_shared_receipt_and_does_not_close_or
     assert!(f.feed(&reader.token, "").await["items"][0]["readAtMillis"].is_null());
     assert_eq!(
         scalar(
-            &mut probe,
+            &probe,
             "SELECT count(*) FROM notification_outbox WHERE cancelled_at_millis IS NULL"
         )
         .await,
@@ -637,14 +640,13 @@ async fn failed_read_cleanup_rolls_back_the_shared_receipt_and_does_not_close_or
     );
     assert_eq!(
         scalar(
-            &mut probe,
+            &probe,
             "SELECT count(*) FROM text_requests WHERE status='pending'"
         )
         .await,
         1
     );
-    sqlx::query("DROP TRIGGER reject_consumer_cleanup")
-        .execute(&mut probe)
+    native::execute(&probe, "DROP TRIGGER reject_consumer_cleanup", vec![])
         .await
         .unwrap();
     assert_eq!(
@@ -661,7 +663,7 @@ async fn failed_read_cleanup_rolls_back_the_shared_receipt_and_does_not_close_or
     );
     assert_eq!(
         scalar(
-            &mut probe,
+            &probe,
             "SELECT count(*) FROM telegram_cleanup_requests WHERE reason='read'"
         )
         .await,
@@ -669,7 +671,7 @@ async fn failed_read_cleanup_rolls_back_the_shared_receipt_and_does_not_close_or
     );
     assert_eq!(
         scalar(
-            &mut probe,
+            &probe,
             "SELECT count(*) FROM text_requests WHERE status='pending'"
         )
         .await,
@@ -677,7 +679,7 @@ async fn failed_read_cleanup_rolls_back_the_shared_receipt_and_does_not_close_or
     );
     assert_eq!(
         scalar(
-            &mut probe,
+            &probe,
             "SELECT count(*) FROM notification_outbox WHERE cancelled_at_millis IS NULL"
         )
         .await,
@@ -690,27 +692,10 @@ async fn failed_read_cleanup_rolls_back_the_shared_receipt_and_does_not_close_or
 #[tokio::test]
 async fn client_migration_preserves_existing_inbox_data_and_enforces_new_identity_constraints() {
     let path = file();
-    let mut connection = SqliteConnectOptions::new()
-        .filename(&path)
-        .create_if_missing(true)
-        .foreign_keys(true)
-        .disable_statement_logging()
-        .connect()
-        .await
-        .unwrap();
-    sqlx::query("PRAGMA application_id = 0x41494e42")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    let migrations = sqlx::migrate!("./migrations/sqlite");
-    sqlx::migrate::Migrator::with_migrations(migrations.iter().take(4).cloned().collect())
-        .run(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO consumers(id,name,inbox,key_hash,can_read,can_publish) VALUES(1,'old','personal',?1,1,1)")
-        .bind(token_hash(&generate_token().unwrap())).execute(&mut connection).await.unwrap();
-    sqlx::query("INSERT INTO notifications(id,publisher_id,external_id,title,message,created_at_millis,read_at_millis) VALUES(10,1,'old','Old','Preserved',123,456)")
-        .execute(&mut connection).await.unwrap();
+    let connection = native::open(&path, false).await;
+    native::old_prefix(&connection, 4).await;
+    native::execute(&connection, "INSERT INTO consumers(id,name,inbox,key_hash,can_read,can_publish) VALUES(1,'old','personal',?1,1,1)", vec![token_hash(&generate_token().unwrap()).into()]).await.unwrap();
+    native::execute(&connection, "INSERT INTO notifications(id,publisher_id,external_id,title,message,created_at_millis,read_at_millis) VALUES(10,1,'old','Old','Preserved',123,456)", vec![]).await.unwrap();
     connection.close().await.unwrap();
     let db = SqliteInbox::open(&path).await.unwrap();
     let client = db
@@ -719,6 +704,7 @@ async fn client_migration_preserves_existing_inbox_data_and_enforces_new_identit
             &[InboxGrant {
                 inbox: "personal".into(),
                 can_mark_read: false,
+                ..InboxGrant::default()
             }],
         )
         .await
@@ -736,34 +722,28 @@ async fn client_migration_preserves_existing_inbox_data_and_enforces_new_identit
     assert_eq!(page.items[0].id, 10);
     assert_eq!(page.items[0].message, "Preserved");
     assert_eq!(page.items[0].read_at_millis, Some(456));
-    let mut connection = SqliteConnectOptions::new()
-        .filename(&path)
-        .foreign_keys(true)
-        .disable_statement_logging()
-        .connect()
-        .await
-        .unwrap();
+    let connection = native::open(&path, false).await;
     assert!(
-        sqlx::query(
-            "INSERT INTO inbox_clients(name,key_hash,created_at_millis) VALUES('invalid',X'00',1)"
+        native::execute(
+            &connection,
+            "INSERT INTO inbox_clients(name,key_hash,created_at_millis) VALUES('invalid',X'00',1)",
+            vec![],
         )
-        .execute(&mut connection)
         .await
         .is_err()
     );
-    assert!(sqlx::query("INSERT INTO inbox_client_grants(client_id,inbox,can_mark_read) VALUES(999,'personal',1)").execute(&mut connection).await.is_err());
+    assert!(native::execute(&connection, "INSERT INTO inbox_client_grants(client_id,inbox,can_mark_read) VALUES(999,'personal',1)", vec![]).await.is_err());
     assert!(
-        sqlx::query("UPDATE inbox_client_grants SET can_mark_read=2")
-            .execute(&mut connection)
-            .await
-            .is_err()
+        native::execute(
+            &connection,
+            "UPDATE inbox_client_grants SET can_mark_read=2",
+            vec![]
+        )
+        .await
+        .is_err()
     );
     assert_eq!(
-        scalar(
-            &mut connection,
-            "SELECT count(*) FROM pragma_foreign_key_check"
-        )
-        .await,
+        scalar(&connection, "SELECT count(*) FROM pragma_foreign_key_check").await,
         0
     );
     connection.close().await.unwrap();

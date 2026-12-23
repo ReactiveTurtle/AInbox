@@ -4,7 +4,10 @@ use ainbox::{
     service::{
         ServiceError,
         admin::{LocalAdmin, prepare_grant},
-        workspace::{self, WorkspaceEntry, WorkspacePage, WorkspaceQuery, WorkspaceRepository},
+        workspace::{
+            self, WorkspaceEntry, WorkspacePage, WorkspaceQuery, WorkspaceReadReceipt,
+            WorkspaceRepository,
+        },
     },
 };
 use serde_json::Value;
@@ -30,6 +33,10 @@ impl SecretStore for Memory {
 }
 struct Repository;
 impl WorkspaceRepository for Repository {
+    async fn workspace_mark_read(&self, _: i64) -> Result<WorkspaceReadReceipt, ServiceError> {
+        Err(ServiceError::NotFound)
+    }
+
     async fn workspace(&self, query: &WorkspaceQuery) -> Result<WorkspacePage, ServiceError> {
         let (bucket, _, _) = query.bounds()?;
         Ok(WorkspacePage {
@@ -43,6 +50,7 @@ impl WorkspaceRepository for Repository {
                     message: "Точный текст\n<script>not executable</script>".into(),
                     session_id: Some("ses_exact".into()),
                     created_at_millis: None,
+                    read_at_millis: None,
                 }]
             } else {
                 vec![]

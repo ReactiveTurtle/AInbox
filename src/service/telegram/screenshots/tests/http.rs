@@ -357,7 +357,9 @@ impl Database {
         let (expected_generation, expected_state) = self.expected.lock().unwrap().clone();
         let (generation, current) = self.repo.telegram_settings().await.unwrap();
         assert!(
-            generation == expected_generation && current == expected_state,
+            generation == expected_generation
+                && serde_json::to_value(&current).unwrap()
+                    == serde_json::to_value(&expected_state).unwrap(),
             "Unknown settings owner changed the fixture; refusing overwrite"
         );
         self.repo

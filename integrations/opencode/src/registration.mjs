@@ -30,7 +30,7 @@ export function createRegistration({ coreBaseUrl, name, apiBaseUrl, storage, sta
         // A direct, unpooled literal-IP socket: no global fetch/agent/proxy or redirects.
         const req = httpRequest({ hostname: "127.0.0.1", port: url.port, path: url.pathname,
           method: options.method ?? "GET", headers: options.headers, agent: false,
-          signal: AbortSignal.timeout(5000) }, (response) => {
+          signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000) }, (response) => {
           let length = 0;
           const chunks = [];
           response.on("data", (chunk) => {
@@ -101,6 +101,49 @@ export function createRegistration({ coreBaseUrl, name, apiBaseUrl, storage, sta
     return { id: info.id, token: info.token };
   }
   return Object.freeze({
+    async connectActions({ routeKey, token, signal }) {
+      if (!/^[a-f0-9]{64}$/.test(routeKey ?? "") || !/^[a-f0-9]{64}$/.test(token ?? "")) throw new TypeError("Invalid callback binding");
+      const identity = await this.ensure();
+      const response = await call("v1/producers/current/action-connection", { method: "PUT", signal,
+        headers: { authorization: `Bearer ${identity.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ routeKey, token }) });
+      if (response.status === 401) throw new RegistrationError("revoked");
+      if (response.status === 409) throw new RegistrationError("callback_conflict");
+      if (response.status !== 204) throw new RegistrationError("callback_unavailable");
+    },
+    // Read only: never enroll, refresh identity, mutate state, or cache permission.
+    async getCompletionPolicy({ signal } = {}) {
+      const state = await storage.get(stateKey);
+      if (state?.status === "revoked") throw new RegistrationError("revoked");
+      if (state?.coreBaseUrl !== base || state.status !== "registered" || !Number.isSafeInteger(state.id) || state.id <= 0) throw new RegistrationError("connection_state_mismatch");
+      const token = await secrets.read();
+      if (typeof token !== "string" || !/^ainbox_[a-f0-9]{64}$/.test(token)) throw new RegistrationError("credential_missing");
+      const response = await call("v1/producers/current/completion-policy", { signal, headers: { authorization: `Bearer ${token}` } });
+      if (response.status === 401) throw new RegistrationError("revoked");
+      if (response.status !== 200) throw new RegistrationError("unavailable");
+      const policy = await json(response);
+      if (typeof policy.enabled !== "boolean" || !Number.isSafeInteger(policy.revision) || policy.revision < 0 ||
+          !(policy.enabled ? Number.isSafeInteger(policy.enabledSinceMillis) && policy.enabledSinceMillis >= 0 : policy.enabledSinceMillis === null)) throw new RegistrationError("invalid_policy");
+      return { enabled: policy.enabled, revision: policy.revision, enabledSinceMillis: policy.enabledSinceMillis };
+    },
+    async getPolicy({ signal } = {}) {
+      const state = await storage.get(stateKey);
+      if (state?.status === "revoked") throw new RegistrationError("revoked");
+      if (state?.coreBaseUrl !== base || state.status !== "registered" ||
+          !Number.isSafeInteger(state.id) || state.id <= 0) throw new RegistrationError("connection_state_mismatch");
+      const token = await secrets.read();
+      if (typeof token !== "string" || !/^ainbox_[a-f0-9]{64}$/.test(token)) throw new RegistrationError("credential_missing");
+      const response = await call("v1/integrations/current", { signal, headers: { authorization: `Bearer ${token}` } });
+      if (response.status === 401) throw new RegistrationError("revoked");
+      if (response.status !== 200) throw new RegistrationError("unavailable");
+      const info = await json(response);
+      if (info.id !== state.id) throw new RegistrationError("identity_mismatch");
+      if (!((info.includeChildSessions === false && info.enabledSinceMillis === null) ||
+          (info.includeChildSessions === true && Number.isSafeInteger(info.enabledSinceMillis) && info.enabledSinceMillis > 0))) {
+        throw new RegistrationError("invalid_policy");
+      }
+      return { includeChildSessions: info.includeChildSessions, enabledSinceMillis: info.enabledSinceMillis };
+    },
     ensure() {
       // Coalesce concurrent calls from this instance; cross-process setup ownership is separate.
       if (!running) running = ensure().finally(() => { running = undefined; });
