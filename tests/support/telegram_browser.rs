@@ -1,18 +1,21 @@
 //! Opt-in native HTTP/SQLite + external control + fake Bot backend for visible Chrome.
 use super::*;
-use ainbox::service::{ServiceError, core, telegram_control::TelegramControl};
+use ainbox::{
+    secrets::SecretStoreError,
+    service::{core, telegram_control::TelegramControl},
+};
 use ainbox_telegram::{control::Control, manager::Manager, setup::Setup};
 
 struct NoOwnerSecrets;
 impl ainbox::secrets::SecretStore for NoOwnerSecrets {
-    fn get(&self, _: &str) -> Result<Option<String>, ServiceError> {
-        Err(ServiceError::Unavailable)
+    fn get(&self, _: &str) -> Result<Option<String>, SecretStoreError> {
+        Err(SecretStoreError::Unavailable)
     }
-    fn set(&self, _: &str, _: &str) -> Result<(), ServiceError> {
-        Err(ServiceError::Unavailable)
+    fn set(&self, _: &str, _: &str) -> Result<(), SecretStoreError> {
+        Err(SecretStoreError::Unavailable)
     }
-    fn delete(&self, _: &str) -> Result<(), ServiceError> {
-        Err(ServiceError::Unavailable)
+    fn delete(&self, _: &str) -> Result<(), SecretStoreError> {
+        Err(SecretStoreError::Unavailable)
     }
 }
 

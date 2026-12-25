@@ -2,6 +2,15 @@
 
 Каноническое руководство: [установка и ограничения плагинов AInbox](../../docs/plugin-installation.md).
 
+R053 (реализован и проверен, не установлен): новые вопросы получают optional
+`projectContext{title,iconText?}` из точного native Project ID/canonical. Имя —
+настроенное либо basename canonical; пригодный текстовый emoji — настроенный
+либо общий📁. Project API читается через тот же проверенный SDK2.2.7 host/auth,
+без загрузки URL/картинок, ensure/reload, новых action routes или модели.
+Снимок фиксируется один раз; rename/reopen не переписывают старые вопросы.
+Отсутствие display metadata не подавляет вопросы. Этот source-каталог сам не
+переключает активную установку; рабочее применение требует отдельного согласия.
+
 The experimental completion-only entrypoint is `src/index.mjs`. This source directory
 does not activate itself. With explicit owner approval, the frozen
 `r008-installed-global-20261216` package is now configured globally for the current
@@ -182,7 +191,24 @@ authorship was not established. The subsequently approved global freeze preserve
 the exact-context reader and sidebar. It passed 118 tests and a private real-host
 local-to-global identity/watch migration check, including private process restart.
 
-### Current completion default and inheritance (R036)
+### Plugin-owned default and separate popups (R039, installed locally)
+
+Current source keeps the completion default in OpenCode's public plugin storage,
+shared across projects of that OpenCode store. It does not change AInbox's policy
+or other Producers. Two separate controls open native selects: session
+`inherit / on / off` and plugin default `on / off`, with the current value shown.
+Session overrides, CAS, no automatic SET retry, question bypass and future-only
+cutoff remain. The first read migrates the newest last-observed old default from
+plugin journals without resetting journals or identities; a fresh store starts ON.
+The misplaced AInbox global UI and its policy endpoints were removed from source
+with the owner's explicit approval; historical SQL migrations/table/data remain.
+The owner approved deployment: r027 and the new core/UI are installed, all 80 loaded
+source locations report r027, and one existing visible client shows both controls.
+Core was restarted; OpenCode/adapter were not. Hidden tabs and remaining clients
+are not proven updated; no client reload was performed. See
+[completion policy](../../docs/completion-policy.md) for scope and transition limits.
+
+### Earlier completion default and inheritance (R036)
 
 The locally installed r023 package adds one instance-wide AInbox completion default (initial ON,
 explicit owner decision) and session modes `inherit / on / off`. All new/default

@@ -20,7 +20,7 @@ pub(crate) struct ReplyWork {
     pub text: String,
     pub submitted: bool,
 }
-fn operation_id() -> Result<String, Error> {
+pub(super) fn operation_id() -> Result<String, Error> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
     bytes[6] = (bytes[6] & 15) | 64;
@@ -68,7 +68,8 @@ impl Journal {
             let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(storage)?;
             let (mut offset,since):(i64,i64)=tx.query_row("SELECT reply_offset,replies_since FROM adapter",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(storage)?;
             for update in updates{
-                let id=update["update_id"].as_i64().filter(|id|*id>=offset&&*id<i64::MAX).ok_or(Error::InvalidResponse)?;
+                 let id=update["update_id"].as_i64().filter(|id|*id>=offset&&*id<i64::MAX).ok_or(Error::InvalidResponse)?;
+                 super::questions::stage_update(&tx, &update, user, bot, since)?;
                 let message=&update["message"];
                 let target=message["reply_to_message"]["message_id"].as_i64().unwrap_or(0);
                 let own=message["from"]["id"].as_i64()==Some(user)&&message["from"]["is_bot"]==false

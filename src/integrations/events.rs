@@ -1,6 +1,7 @@
 //! Immutable source snapshots and terminal obsolescence, without native source types.
 use serde::{Deserialize, Serialize};
 
+use super::project_context::ProjectContext;
 use super::questions::Question;
 use crate::inbox::{NotificationDraft, single_line};
 
@@ -39,6 +40,18 @@ impl SourceReference {
             );
         }
         Ok(())
+    }
+}
+
+impl From<SourceReference> for ainbox_domain::source::SourceReference {
+    fn from(reference: SourceReference) -> Self {
+        Self {
+            project_id: reference.project_id,
+            session_id: reference.session_id,
+            execution_id: reference.execution_id,
+            message_id: reference.message_id,
+            request_id: reference.request_id,
+        }
     }
 }
 
@@ -114,6 +127,12 @@ pub enum IntegrationEvent {
             skip_serializing_if = "Option::is_none"
         )]
         session_title: Option<String>,
+        #[serde(
+            default,
+            rename = "projectContext",
+            skip_serializing_if = "Option::is_none"
+        )]
+        project_context: Option<ProjectContext>,
     },
     Obsolete {
         #[serde(rename = "externalId")]
@@ -152,6 +171,7 @@ impl IntegrationEvent {
                 question,
                 completion,
                 session_title,
+                project_context,
             } => {
                 if message.contains('\0') {
                     return Err("message must not contain NUL");
@@ -199,6 +219,15 @@ impl IntegrationEvent {
                     session_id: None,
                 }
                 .validate()?;
+                if let Some(context) = &project_context {
+                    context.validate()?;
+                    if source_ref
+                        .as_ref()
+                        .is_none_or(|reference| reference.project_id.is_none())
+                    {
+                        return Err("projectContext requires sourceRef.projectId");
+                    }
+                }
                 Ok(Self::Active {
                     external_id: draft.external_id,
                     title: draft.title,
@@ -207,6 +236,7 @@ impl IntegrationEvent {
                     question,
                     completion,
                     session_title,
+                    project_context,
                 })
             }
             Self::Obsolete {

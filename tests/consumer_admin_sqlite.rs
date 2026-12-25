@@ -1,6 +1,6 @@
 //! Saved owner HTTP/SQLite checks. Memory grant store; no real OS credentials/channels.
 use ainbox::{
-    secrets::SecretStore,
+    secrets::{SecretStore, SecretStoreError},
     service::{
         InboxService, ServiceError,
         admin::{LocalAdmin, now},
@@ -24,14 +24,14 @@ use std::{
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<HashMap<String, String>>>);
 impl SecretStore for Memory {
-    fn get(&self, name: &str) -> Result<Option<String>, ServiceError> {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretStoreError> {
         Ok(self.0.lock().unwrap().get(name).cloned())
     }
-    fn set(&self, name: &str, value: &str) -> Result<(), ServiceError> {
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().insert(name.into(), value.into());
         Ok(())
     }
-    fn delete(&self, name: &str) -> Result<(), ServiceError> {
+    fn delete(&self, name: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().remove(name);
         Ok(())
     }

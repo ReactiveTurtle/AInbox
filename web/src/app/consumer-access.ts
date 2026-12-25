@@ -43,11 +43,6 @@ interface IntegrationPolicy {
   includeChildSessions: boolean;
   revision: number;
 }
-interface CompletionPolicy {
-  enabled: boolean;
-  revision: number;
-  enabledSinceMillis: number | null;
-}
 interface ProducerRegistration {
   id: number;
   name: string;
@@ -98,7 +93,6 @@ export class ConsumerAccess {
   protected readonly policyBusy = signal<number | null>(null);
   protected readonly policyError = signal('');
   protected readonly policyNotice = signal('');
-  protected readonly completionPolicy = signal<CompletionPolicy | null>(null);
   protected readonly choices = computed(() => {
     const catalog = this.inboxes();
     return [
@@ -173,7 +167,6 @@ export class ConsumerAccess {
     this.loading.set(false);
     this.busy.set(false);
     this.policies.set([]);
-    this.completionPolicy.set(null);
     this.producers.set([]);
     this.producerLoading.set(false);
     this.producerAvailable.set(false);
@@ -387,20 +380,15 @@ export class ConsumerAccess {
     this.policyLoading.set(true);
     this.policyAvailable.set(false);
     this.policies.set([]);
-    this.completionPolicy.set(null);
     this.policyError.set('');
     try {
-      const [value, completion] = await Promise.all([
-        this.get<unknown>('/admin/integrations'),
-        this.get<unknown>('/admin/completion-policy'),
-      ]);
+      const value = await this.get<unknown>('/admin/integrations');
       if (generation !== this.generation) return;
       if (!Array.isArray(value)) throw new Error('Invalid integration list');
       const rows = value.map((row: unknown) => this.policyRow(row));
       if (new Set(rows.map((row) => row.id)).size !== rows.length)
         throw new Error('Duplicate integration ID');
       this.policies.set(rows);
-      this.completionPolicy.set(this.completionRow(completion));
       this.policyAvailable.set(true);
     } catch (error) {
       if (generation !== this.generation) return;
@@ -415,64 +403,6 @@ export class ConsumerAccess {
         );
     } finally {
       if (generation === this.generation) this.policyLoading.set(false);
-    }
-  }
-  private completionRow(value: unknown): CompletionPolicy {
-    const row = value as CompletionPolicy;
-    if (
-      !row ||
-      typeof row.enabled !== 'boolean' ||
-      !Number.isSafeInteger(row.revision) ||
-      row.revision < 0 ||
-      !(row.enabled
-        ? Number.isSafeInteger(row.enabledSinceMillis) && row.enabledSinceMillis! >= 0
-        : row.enabledSinceMillis === null)
-    )
-      throw new Error('Invalid completion policy');
-    return row;
-  }
-  protected async setCompletionPolicy(input: HTMLInputElement): Promise<void> {
-    const row = this.completionPolicy();
-    const target = input.checked;
-    input.checked = row?.enabled ?? false;
-    if (
-      !row ||
-      this.locked() ||
-      this.loading() ||
-      this.busy() ||
-      this.policyLoading() ||
-      this.policyBusy() !== null ||
-      target === row.enabled ||
-      row.revision === Number.MAX_SAFE_INTEGER
-    )
-      return;
-    const generation = this.generation;
-    this.policyBusy.set(0);
-    this.policyError.set('');
-    this.policyNotice.set('');
-    try {
-      const saved = this.completionRow(
-        await this.write<unknown>('PUT', '/admin/completion-policy', {
-          enabled: target,
-          expectedRevision: row.revision,
-        }),
-      );
-      if (generation !== this.generation) return;
-      if (saved.enabled !== target || saved.revision !== row.revision + 1)
-        throw new Error('Invalid completion receipt');
-      this.completionPolicy.set(saved);
-      this.policyNotice.set('Общая настройка сохранена. Явный выбор сессии важнее неё.');
-    } catch (error) {
-      if (generation !== this.generation) return;
-      if (this.denied(error)) this.hide(true);
-      else {
-        this.policyNotice.set(
-          'Изменение не подтверждено; повторной отправки нет. Проверяем состояние.',
-        );
-        await this.loadPolicies(generation);
-      }
-    } finally {
-      if (generation === this.generation) this.policyBusy.set(null);
     }
   }
   protected async refreshPolicies(): Promise<void> {

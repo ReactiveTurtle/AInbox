@@ -1,12 +1,13 @@
+pub mod api;
+pub mod bootstrap;
 pub mod choices;
 pub mod consumers;
 pub mod format;
 pub mod inbox;
+mod infrastructure;
 pub mod integrations;
 pub mod latest_reply;
 pub mod opencode;
-#[cfg(feature = "legacy-postgres")]
-pub mod postgres;
 pub mod screenshots;
 pub mod secrets;
 pub mod service;

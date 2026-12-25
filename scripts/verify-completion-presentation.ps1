@@ -35,16 +35,7 @@ try {
     & cargo fmt --all -- --check *> (Join-Path $output 'fullFmt.log')
     $result.phases+=@{name='fullFmt';exit=$LASTEXITCODE}
     $result.fullFmtPassed=($LASTEXITCODE -eq 0)
-    if(-not $result.fullFmtPassed){
-        $known=@('src/postgres.rs','src/postgres/completion.rs','src/postgres/delivery.rs','src/postgres/screenshot_completion.rs','src/service/telegram.rs','src/service/telegram/anchored_screenshots.rs','src/service/telegram/screenshots.rs')
-        $actual=@(Get-Content (Join-Path $output 'fullFmt.log')|Select-String '^Diff in (.+):\d+:$'|ForEach-Object {
-            $full=$_.Matches[0].Groups[1].Value
-            if($full.StartsWith('\\?\')){$full=$full.Substring(4)}
-            [IO.Path]::GetRelativePath($root,$full).Replace('\','/')
-        }|Sort-Object -Unique)
-        if($actual.Count -eq 0 -or @($actual|Where-Object {$_ -notin $known}).Count){throw 'New full formatting failure outside known legacy baseline'}
-        $result.formatBaselineFiles=$actual
-    }
+    if(-not $result.fullFmtPassed){throw 'Workspace formatting failed'}
     Phase build {cargo build --offline --locked --no-default-features -p ainbox}
     foreach($input in $result.inputHashes){if((Get-FileHash -LiteralPath $input.path).Hash -ne $input.sha256){throw 'Verified input changed during checks'}}
     $result.status=if($result.fullFmtPassed){'passed'}else{'checks-passed-with-format-baseline'}

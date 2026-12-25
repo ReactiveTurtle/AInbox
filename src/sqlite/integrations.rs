@@ -9,14 +9,6 @@ use crate::{
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 impl IntegrationRepository for SqliteInbox {
-    async fn completion_policy(
-        &self,
-        consumer: &Consumer,
-    ) -> Result<crate::integrations::CompletionPolicy, ServiceError> {
-        // Same Producer identity validation as its existing current metadata surface.
-        self.integration(consumer).await?;
-        IntegrationAdminRepository::completion_policy(self).await
-    }
     async fn producer_action_connection(
         &self,
         consumer: &Consumer,
@@ -86,43 +78,6 @@ use crate::service::integration_admin::{
 };
 
 impl IntegrationAdminRepository for SqliteInbox {
-    async fn completion_policy(
-        &self,
-    ) -> Result<crate::integrations::CompletionPolicy, ServiceError> {
-        self.call(|db| {
-            db.query_row(
-                "SELECT enabled,revision,enabled_since_millis FROM completion_policy WHERE id=1",
-                [],
-                completion_policy_row,
-            )
-            .map_err(unavailable)
-        })
-        .await
-    }
-    async fn set_completion_policy(
-        &self,
-        enabled: bool,
-        expected_revision: i64,
-    ) -> Result<crate::integrations::CompletionPolicy, ServiceError> {
-        if !(0..=MAX_SAFE_INTEGER).contains(&expected_revision) {
-            return Err(ServiceError::Invalid(
-                "Supply safe nonnegative expectedRevision",
-            ));
-        }
-        self.call(move |db| {
-            let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(unavailable)?;
-            let mut policy=tx.query_row("SELECT enabled,revision,enabled_since_millis FROM completion_policy WHERE id=1",[],completion_policy_row).map_err(unavailable)?;
-            if policy.revision != expected_revision { return Err(ServiceError::Conflict); }
-            if policy.enabled != enabled {
-                let revision=policy.revision.checked_add(1).filter(|value|*value<=MAX_SAFE_INTEGER).ok_or(ServiceError::Conflict)?;
-                let cutoff=if enabled { let timestamp=now(); if !(1..=MAX_SAFE_INTEGER).contains(&timestamp) {return Err(ServiceError::Unavailable);} Some(timestamp) } else {None};
-                tx.execute("UPDATE completion_policy SET enabled=?1,revision=?2,enabled_since_millis=?3 WHERE id=1",params![enabled,revision,cutoff]).map_err(unavailable)?;
-                policy.enabled=enabled; policy.revision=revision; policy.enabled_since_millis=cutoff;
-            }
-            tx.commit().map_err(unavailable)?;
-            Ok(policy)
-        }).await
-    }
     async fn list_producer_registrations(&self) -> Result<Vec<ProducerRegistration>, ServiceError> {
         self.call(|connection| {
             let mut statement = connection.prepare("SELECT c.id,c.name,i.created_at_millis,c.revoked_at_millis,c.can_read,c.can_publish FROM integrations i JOIN consumers c ON c.id=i.consumer_id ORDER BY c.id").map_err(unavailable)?;
@@ -195,15 +150,5 @@ fn policy_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IntegrationPolicy> {
             .get::<_, Option<i64>>("child_sessions_enabled_since_millis")?
             .is_some(),
         revision: row.get("notification_policy_revision")?,
-    })
-}
-
-fn completion_policy_row(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<crate::integrations::CompletionPolicy> {
-    Ok(crate::integrations::CompletionPolicy {
-        enabled: row.get(0)?,
-        revision: row.get(1)?,
-        enabled_since_millis: row.get(2)?,
     })
 }

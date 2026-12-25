@@ -1,17 +1,18 @@
 use super::*;
+use crate::secrets::SecretStoreError;
 use std::{collections::BTreeMap, sync::Mutex};
 
 #[derive(Default)]
 struct Memory(Mutex<BTreeMap<String, String>>);
 impl SecretStore for Memory {
-    fn get(&self, key: &str) -> Result<Option<String>, ServiceError> {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretStoreError> {
         Ok(self.0.lock().unwrap().get(key).cloned())
     }
-    fn set(&self, key: &str, value: &str) -> Result<(), ServiceError> {
+    fn set(&self, key: &str, value: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().insert(key.into(), value.into());
         Ok(())
     }
-    fn delete(&self, key: &str) -> Result<(), ServiceError> {
+    fn delete(&self, key: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().remove(key);
         Ok(())
     }

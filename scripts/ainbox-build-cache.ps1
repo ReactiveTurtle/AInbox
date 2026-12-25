@@ -49,10 +49,21 @@ function Clear-AInboxBuildCache {
         [Parameter(Mandatory=$true)]
         [ValidateSet('choices-target','workspace-target','native-permission-target')][string]$Name,
         [string]$ProjectRoot = (Split-Path -Parent $PSScriptRoot),
+        [string]$PreservationDirectory,
         [switch]$Preview
     )
     $ErrorActionPreference = 'Stop'
     if (-not $env:BOY_SCOUT_VERIFY_SESSION) { throw 'Cache cleanup requires the shared invoke-verify.ps1 build/test lock.' }
+    # Explicit low-space recovery only: not a new cache root or an automatic fallback.
+    if ($PreservationDirectory) {
+        $PreservationDirectory = [IO.Path]::GetFullPath($PreservationDirectory).TrimEnd('\')
+        if ([IO.Path]::GetDirectoryName($PreservationDirectory) -ine 'D:\AInbox-verification-recovery' -or
+            [IO.Path]::GetFileName($PreservationDirectory) -notmatch '^[a-fA-F0-9]{32}$') {
+            throw 'Recovery preservation requires a unique GUID directory directly under D:\AInbox-verification-recovery.'
+        }
+        Assert-AInboxCachePath $PreservationDirectory
+        if (Test-Path -LiteralPath $PreservationDirectory) { throw 'Recovery preservation directory already exists; inspect it, do not overwrite.' }
+    }
     $root = [IO.Path]::GetFullPath($ProjectRoot)
     Assert-AInboxCachePath $root
     $manifest = Join-Path $root 'Cargo.toml'
@@ -97,7 +108,9 @@ function Clear-AInboxBuildCache {
     }
     Assert-AInboxCacheIdle $target
     if ($Preview) { Write-Host "Preview $Name : $bytes logical profile bytes; ready exe/PDB and external receipts will be kept."; return }
-    $stage = Join-Path $root ('artifacts\build-cache-maintenance\' + [Guid]::NewGuid().ToString('N'))
+    $stage = if ($PreservationDirectory) { $PreservationDirectory } else {
+        Join-Path $root ('artifacts\build-cache-maintenance\' + [Guid]::NewGuid().ToString('N'))
+    }
     Assert-AInboxCachePath $stage
     [IO.Directory]::CreateDirectory($stage) | Out-Null
     $preserved = @()

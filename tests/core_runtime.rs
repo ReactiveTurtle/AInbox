@@ -249,7 +249,6 @@ async fn cli_core_uses_adjacent_sqlite_ignores_legacy_connections_and_survives_r
         .output()
         .unwrap();
     assert!(!invalid.status.success());
-    #[cfg(not(feature = "legacy-postgres"))]
     for args in [
         vec!["serve", "127.0.0.1:0"],
         vec!["key", "create", "fixture", "personal", "read"],
@@ -267,10 +266,50 @@ async fn cli_core_uses_adjacent_sqlite_ignores_legacy_connections_and_survives_r
         assert!(!denied.status.success());
         assert!(
             String::from_utf8_lossy(&denied.stderr)
-                .contains("requires the explicit legacy-postgres")
-                || String::from_utf8_lossy(&denied.stderr)
-                    .contains("require the explicit legacy-postgres")
+                .contains("legacy PostgreSQL commands were removed; no server was contacted")
         );
         assert!(!log_directory.exists());
+    }
+}
+
+#[test]
+fn cli_rejects_nonloopback_then_invalid_ui_before_opening_sqlite() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("artifacts/core-runtime")
+        .join(ainbox::service::generate_token().unwrap());
+    let app = root.join("проверка запуска с пробелами");
+    let cwd = root.join("другой каталог");
+    let ui = root.join("ui-without-index");
+    for path in [&app, &cwd, &ui] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let executable = app.join(if cfg!(windows) {
+        "ainbox.exe"
+    } else {
+        "ainbox"
+    });
+    std::fs::copy(env!("CARGO_BIN_EXE_ainbox"), &executable).unwrap();
+    assert!(!app.join("telegram-control.json").exists());
+    for (address, message) in [
+        ("0.0.0.0:0", "The core service listens on loopback only"),
+        (
+            "127.0.0.1:0",
+            "AINBOX_UI_DIR must contain the built Angular index.html",
+        ),
+    ] {
+        let denied = Command::new(&executable)
+            .args(["serve-core", address])
+            .current_dir(&cwd)
+            .env("AINBOX_UI_DIR", &ui)
+            .env_remove("AINBOX_LOG_DIRECTORY")
+            .output()
+            .unwrap();
+        assert!(!denied.status.success());
+        assert!(String::from_utf8_lossy(&denied.stderr).contains(message));
+        for directory in [&app, &cwd] {
+            for name in ["ainbox.sqlite3", "ainbox.sqlite3-wal", "ainbox.sqlite3-shm"] {
+                assert!(!directory.join(name).exists());
+            }
+        }
     }
 }

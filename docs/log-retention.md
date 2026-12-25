@@ -1,8 +1,8 @@
 # Bounded service diagnostics
 
-`scripts/run-service.ps1` enables `AINBOX_LOG_DIRECTORY=%LOCALAPPDATA%/AInbox/logs`.
-Only `serve` initializes the file writer. Direct CLI commands, JSON stdout and
-one-time consumer keys are never captured. Existing service warning/startup
+Set `AINBOX_LOG_DIRECTORY` explicitly when starting `serve-core`; the old PostgreSQL
+launcher was removed. Only `serve-core` initializes the file writer. Direct CLI
+commands and JSON stdout are never captured. Existing service warning/startup
 diagnostics are copied to files; raw native session events/messages are not.
 
 Policy: UTF-8 `service` plus timestamp-suffixed archives, at most10files including
@@ -12,7 +12,7 @@ and rolls before splitting a UTF-8 character. No compression or unbounded file
 fallback. SQL queries, request payloads, database connections and secrets are not
 added as log events.
 
-Startup applies retention; size rotation occurs while writing. The serve lifetime
+Startup applies retention; size rotation occurs while writing. The serve-core lifetime
 performs hourly maintenance and rotates quiet active files after24hours; a long
 stopped active file older than14days is removed rather than re-dated as new.
 No cleanup runs while the service is stopped. Count/size can shorten history;

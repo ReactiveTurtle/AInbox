@@ -3,16 +3,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod actions;
 pub mod events;
+pub mod project_context;
 pub mod questions;
-
-/// Shared preference for completion only; never authorizes questions or actions.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CompletionPolicy {
-    pub enabled: bool,
-    pub revision: i64,
-    pub enabled_since_millis: Option<i64>,
-}
 
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

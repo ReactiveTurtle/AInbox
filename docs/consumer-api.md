@@ -13,14 +13,14 @@ Consumer — один из двух видов интеграций AInbox, а �
 Целевые Consumers — TodoGraph «Входящие» и Telegram-бот через общий API-адаптер;
 публикующий плагин TodoGraph имеет отдельную роль Producer. Право отвечать или
 принимать permission не следует из чтения/mark-read и потребует отдельного action
-контракта. `nextAfter` — пагинация, не feed изменений/актуальности: текущего read API
-недостаточно для полноценной доставки/очистки Telegram. Полная
+контракта. `nextAfter` — пагинация, не feed изменений/актуальности. Полная
 [архитектура и ограничения реализации](integration-model.md).
 
 Позднейшие Rust/HTTP проверки Consumer read/admin срезов прошли; история первоначальных
 ITR-012 проверок ниже не является текущим статусом всего core. Актуальные результаты —
-в [owner API](consumer-owner-api.md) и [core API](core-api.md). Telegram Consumer,
-его delivery/cleanup контракт пока не реализованы. Готовность саморегистрации
+в [owner API](consumer-owner-api.md) и [core API](core-api.md). Позднейший Telegram
+Consumer и read-cleanup R054 подготовлены и проверены, но R054 не установлен.
+Готовность саморегистрации
 отмечается отдельно в её новом контракте, не выводится из прежних read-тестов.
 
 ## Статус и границы
@@ -81,7 +81,9 @@ scheme `inboxConsumerBearer`, интерактивное выполнение п
 ### GET /v1/consumer/inbox
 
 Параметры: `after` (от0, default0), `limit` (1–100, default50), `includeInactive`
-(defaultfalse). Ответ `{items,nextAfter}`, порядок по возрастающему AInbox ID.
+(defaultfalse). По умолчанию выдаются только непрочитанные source-active записи;
+`includeInactive=true` возвращает и прочитанные, и inactive в тех же правах.
+Ответ `{items,nextAfter}`, порядок по возрастающему AInbox ID.
 
 Элемент содержит ровно данные read-сценария:
 
@@ -102,8 +104,9 @@ scheme `inboxConsumerBearer`, интерактивное выполнение п
 source.name — неподтверждённое отображаемое название, source.id различает одноимённых
 publishers. sourceRef может быть null; это атрибуция, не исполняемый target. Не
 возвращаются namespace inbox, hashes/tokens, callback URL или native completion DTO.
-`state: active|inactive` означает видимость в Inbox, а не доступность источника или
-разрешение отвечать на вопрос. Typed action/reply projection появится отдельно.
+`state: active|inactive` отражает lifecycle источника, не наличие записи в default
+active feed: `readAtMillis` и `state` независимы. Само состояние не подтверждает
+доступность источника или разрешение отвечать на вопрос.
 
 `nextAfter` — пагинация одного прохода, **не cursor изменений**. Прочтение/закрытие
 старой записи проверяются повторным чтением соответствующих страниц с исходного
@@ -128,13 +131,15 @@ UI не позволяет выполнить действие после сня
 - 404 — отсутствующий ID или вне разрешённых inbox: чужое существование не раскрывается.
 - 503 — транзакция не подтверждена; ошибка cleanup откатывает и read receipt.
 
-Это не reply, не resolve/cancel и не подтверждение доставки. Pending source request
-не закрывается, pending outbox не отменяется от одного прочтения. Применяется прежняя
-семантика read-cleanup там, где она уже предусмотрена; workers core ещё не подключены.
+Это не reply, approve, resolve/cancel или подтверждение доставки. Pending source
+request и уже отправленное source action не отменяются; права на history actions
+сохраняются. Read и необходимый cleanup admission атомарны для всех уведомлений.
+Telegram-адаптер отменяет ещё не отправленные части и очищает известные карточки;
+это не подключение отдельного core worker и не гарантия мгновенного удаления.
 Чтение snapshot, начатое до concurrent revoke, может закончиться; следующее чтение
 и новая write-транзакция заново проверяют актуальные права.
 
-## Проверки
+## Исторические проверки ITR-012
 
 - `tests/consumer_inbox_sqlite.rs`: 7 сохранённых сценариев реального HTTP/SQLite:
   role/grant isolation и одинаковые IDs разных ролей; общее/idempotent прочтение и
@@ -157,5 +162,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:/Example Tools/boy-sc
 ```
 
 При этом documentation-only изменении Cargo/UI/live проверки не повторялись.
-Проверенный API-срез не означает готовность саморегистрации, Consumer actions или
-Telegram-адаптера и сам по себе не разрешает подключение рабочего бота/клиента.
+Исторический API-срез сам по себе не доказывает позднейшие возможности и не
+разрешает подключение рабочего бота/клиента. Проверка R054 —
+`artifacts/explicit-read/tester-20261225-a/REPORT.md`.

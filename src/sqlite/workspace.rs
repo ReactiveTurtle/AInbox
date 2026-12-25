@@ -1,4 +1,5 @@
 use super::{SqliteInbox, inbox::enqueue_cleanup, unavailable};
+use crate::integrations::{events::SourceReference, questions::Question};
 use crate::service::{
     ServiceError,
     admin::now,
@@ -52,25 +53,31 @@ impl WorkspaceRepository for SqliteInbox {
             // SQLite owns notifications/requests, but no legacy native interactions.
             // Keep the existing n: cursor space and do not invent native questions.
             let mut statement = connection.prepare(
-                "SELECT n.id,n.title,n.message,n.session_id,n.created_at_millis,n.read_at_millis,p.name AS source,
-                    CASE WHEN t.notification_id IS NOT NULL THEN 'text'
+                "SELECT n.id,n.title,n.message,n.session_id,n.completion_message_id,n.created_at_millis,n.read_at_millis,p.name AS source,p.id AS source_id,
+                    i.source_ref,i.session_title,i.question,
+                    CASE WHEN i.question IS NOT NULL THEN 'form'
+                         WHEN t.notification_id IS NOT NULL THEN 'text'
                          WHEN c.notification_id IS NOT NULL THEN 'choice'
-                         WHEN n.completion_message_id IS NOT NULL THEN 'completion'
+                         WHEN i.completion=1 OR n.completion_message_id IS NOT NULL THEN 'completion'
                          ELSE 'notification' END AS kind,
                     CASE WHEN n.superseded_at_millis IS NOT NULL THEN 'closed'
+                          WHEN i.question IS NOT NULL THEN 'pending'
                          ELSE COALESCE(t.status,c.status,
                              CASE WHEN n.read_at_millis IS NULL THEN 'unread' ELSE 'read' END)
                          END AS status
                  FROM notifications n JOIN consumers p ON p.id=n.publisher_id
+                  LEFT JOIN integration_items i ON i.notification_id=n.id
                  LEFT JOIN text_requests t ON t.notification_id=n.id
                  LEFT JOIN choice_requests c ON c.notification_id=n.id
                  WHERE (?1 > 0 OR n.id < ?2)
-                   AND (?3 OR (n.superseded_at_millis IS NULL
+                    AND (?3 OR (n.read_at_millis IS NULL AND n.superseded_at_millis IS NULL
                        AND COALESCE(t.status,c.status,'pending') IN ('pending','answered')))
                  ORDER BY n.id DESC LIMIT ?4",
             ).map_err(unavailable)?;
             let mut items = statement
                 .query_map(params![bucket, before, history, limit + 1], |row| {
+                    let source:Option<SourceReference>=decode_json(row,"source_ref")?;
+                    let question:Option<Question>=decode_json(row,"question")?;
                     Ok(WorkspaceEntry {
                         id: format!("n:{}", row.get::<_, i64>("id")?),
                         kind: row.get("kind")?,
@@ -81,6 +88,13 @@ impl WorkspaceRepository for SqliteInbox {
                         session_id: row.get("session_id")?,
                         created_at_millis: row.get("created_at_millis")?,
                         read_at_millis: row.get("read_at_millis")?,
+                        source_id: Some(row.get("source_id")?),
+                        session_title: row.get("session_title")?,
+                        project_id: source.as_ref().and_then(|reference|reference.project_id.clone()),
+                        execution_id: source.as_ref().and_then(|reference|reference.execution_id.clone()),
+                        message_id: source.as_ref().and_then(|reference|reference.message_id.clone()).or(row.get("completion_message_id")?),
+                        request_id: source.and_then(|reference|reference.request_id),
+                        question_fields: question.map_or_else(Vec::new,|question|question.fields.into_iter().map(Into::into).collect()),
                     })
                 })
                 .map_err(unavailable)?
@@ -96,4 +110,21 @@ impl WorkspaceRepository for SqliteInbox {
         })
         .await
     }
+}
+
+fn decode_json<T: serde::de::DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    column: &str,
+) -> rusqlite::Result<Option<T>> {
+    row.get::<_, Option<String>>(column)?
+        .map(|value| {
+            serde_json::from_str(&value).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    row.as_ref().column_index(column).unwrap_or(0),
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })
+        .transpose()
 }

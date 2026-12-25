@@ -1,7 +1,8 @@
 param(
  [Parameter(Mandatory=$true)][string]$CoreEvidence,
  [Parameter(Mandatory=$true)][string]$UiEvidence,
- [Parameter(Mandatory=$true)][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')][string]$PluginName
+ [Parameter(Mandatory=$true)][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')][string]$PluginName,
+ [switch]$Questions,[string]$NativeEvidence
 )
 $ErrorActionPreference='Stop'
 if(-not $env:BOY_SCOUT_VERIFY_SESSION){throw 'Use invoke-verify.ps1'}
@@ -13,6 +14,13 @@ if($core.status -notin @('passed','checks-passed-with-format-baseline') -or $cor
 if($ui.status -ne 'passed' -or -not $ui.assetHashes){throw 'Successful visible Chrome evidence required'}
 if(Test-Path (Join-Path $root ('artifacts/opencode-staging/'+$PluginName))){throw 'Frozen plugin destination already exists'}
 $inputs=@($core.inputHashes)+@($ui.inputHashes)
+if($Questions){
+ if(-not $NativeEvidence){throw 'Native callback proof required'}
+ $native=Get-Content (Join-Path $NativeEvidence 'receipt.json') -Raw|ConvertFrom-Json
+ if($native.status -ne 'passed-not-installed' -or -not @($core.phases|Where-Object {$_.name -eq 'telegramQuestions' -and $_.exit -eq 0}).Count){throw 'Question flow proof required'}
+ $inputs+=@($native.inputHashes)
+}
+$inputs+=@{path='scripts/stage-minimum-reply.ps1';sha256=(Get-FileHash -LiteralPath $PSCommandPath).Hash}
 function Assert-Inputs {
  foreach($input in $inputs){if((Get-FileHash -LiteralPath (Join-Path $root $input.path)).Hash -ne $input.sha256){throw "Verified input changed: $($input.path)"}}
 }
@@ -24,6 +32,10 @@ $saved=@{}
 foreach($name in @('CARGO_TARGET_DIR','CARGO_BUILD_BUILD_DIR')){$saved[$name]=[Environment]::GetEnvironmentVariable($name)}
 $owned=$false
 $result=[ordered]@{status='failed';installed=$false;workingDataTouched=$false;modelCalls=0;realTelegramCalls=0;coreEvidence=$CoreEvidence;uiEvidence=$UiEvidence;inputHashes=$inputs;preserved=@();phases=@()}
+if($Questions){
+ $result.scope='questions-ui-adapter-plugin';$result.coreReplacement=$false;$result.nativeEvidence=$NativeEvidence
+ $result.maintenanceInputs=@(@('scripts/telegram-upgrade-state.cjs','scripts/verify-question-upgrade-tools.cjs')|ForEach-Object {@{path=$_;sha256=(Get-FileHash (Join-Path $root $_)).Hash}})
+}
 function Copy-Checked([string]$Source,[string]$Destination){
  $hash=(Get-FileHash -LiteralPath $Source).Hash
  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Destination))
@@ -41,11 +53,11 @@ Push-Location $root
 try {
  $env:CARGO_TARGET_DIR=Join-Path $root 'artifacts/choices-target'
  $env:CARGO_BUILD_BUILD_DIR=$env:CARGO_TARGET_DIR
- foreach($leaf in @('ainbox.exe','ainbox.pdb')){
+  foreach($leaf in $(if($Questions){@()}else{@('ainbox.exe','ainbox.pdb')})){
   $source=Join-Path $env:CARGO_TARGET_DIR ('debug/'+$leaf)
   if(Test-Path -LiteralPath $source){Copy-Checked $source (Join-Path $output ('core/'+$leaf))}
  }
- if(-not (Test-Path (Join-Path $output 'core/ainbox.exe'))){throw 'Verified core candidate absent'}
+  if(-not $Questions -and -not (Test-Path (Join-Path $output 'core/ainbox.exe'))){throw 'Verified core candidate absent'}
  foreach($asset in $ui.assetHashes){
   if([IO.Path]::IsPathRooted($asset.path) -or $asset.path -match '(^|[\\/])\.\.([\\/]|$)'){throw 'Invalid UI asset path'}
   $source=Join-Path $ui.assets $asset.path
@@ -56,9 +68,14 @@ try {
  $owned=$true
  Phase adapterBuild {cargo build --offline --locked --no-default-features -p ainbox-telegram --bin ainbox-telegram}
  Phase adapterHelp {& (Join-Path $env:CARGO_TARGET_DIR 'debug/ainbox-telegram.exe') --help}
- Phase coreHelp {& (Join-Path $output 'core/ainbox.exe') --help}
+  if(-not $Questions){Phase coreHelp {& (Join-Path $output 'core/ainbox.exe') --help}}
  Phase pluginStage {& ./scripts/stage-opencode-plugin.ps1 -Name $PluginName}
- $result.plugin=Join-Path $root ('artifacts/opencode-staging/'+$PluginName)
+  $result.plugin=Join-Path $root ('artifacts/opencode-staging/'+$PluginName)
+  if($Questions){
+   $binary=(Get-Command opencode -CommandType Application|Select-Object -First 1).Source
+   Phase stagedNativeQuestions {node scripts/probe-opencode-question-api.mjs $binary --question-callback --package-root $result.plugin}
+   Phase stagedLoader {node integrations/opencode/scripts/verify-loader.mjs $binary $PluginName}
+  }
  $result.pluginHashes=@(Get-ChildItem -LiteralPath $result.plugin -Recurse -File|ForEach-Object {@{path=[IO.Path]::GetRelativePath($result.plugin,$_.FullName);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}})
  Assert-Inputs
  $result.status='staged-not-installed'

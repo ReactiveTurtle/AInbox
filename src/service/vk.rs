@@ -151,7 +151,8 @@ impl<R: VkRepository + 'static, S: SecretStore + 'static> VkSettings<R, S> {
             .as_ref()
             .ok_or_else(|| invalid("Сначала подключите сообщество VK."))?;
         self.secrets
-            .get(&connection.token_ref)?
+            .get(&connection.token_ref)
+            .map_err(ServiceError::from)?
             .ok_or_else(|| ServiceError::Unavailable.into())
     }
 }
@@ -204,7 +205,9 @@ async fn save<R: VkRepository + 'static, S: SecretStore + 'static>(
         }),
         ..Default::default()
     };
-    app.secrets.set(&token_ref, token)?;
+    app.secrets
+        .set(&token_ref, token)
+        .map_err(ServiceError::from)?;
     if let Err(error) = app.repository.save_vk_settings(generation, &fresh).await {
         let _ = app.secrets.delete(&token_ref);
         return Err(error.into());
@@ -233,7 +236,9 @@ async fn disconnect<R: VkRepository + 'static, S: SecretStore + 'static>(
         .save_vk_settings(generation, &VkState::default())
         .await?;
     if let Some(connection) = state.connection {
-        app.secrets.delete(&connection.token_ref)?;
+        app.secrets
+            .delete(&connection.token_ref)
+            .map_err(ServiceError::from)?;
     }
     Ok(Json(VkState::default().into()))
 }

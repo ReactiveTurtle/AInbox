@@ -7,10 +7,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+
+pub(crate) use crate::api::pagination::PageQuery;
 
 pub(super) mod choices;
-mod consumers;
 mod integrations;
 mod openapi;
 pub(super) mod text_requests;
@@ -32,15 +33,28 @@ pub fn router<R: InboxRepository + 'static>(service: InboxService<R>) -> Router 
 /// SQLite core explicitly opts into registration; legacy routers do not advertise/expose it.
 pub fn core_router<
     R: crate::service::integrations::IntegrationRepository
-        + crate::service::consumers::ConsumerRepository
+        + ainbox_application::consumers::actions::ConsumerActionStore
+        + ainbox_application::consumers::ConsumerRegistrationStore
+        + ainbox_application::consumers::self_access::ConsumerSelfStore
+        + ainbox_application::consumers::inbox::ConsumerInboxStore
+        + ainbox_application::producers::ProducerIdentityStore
         + 'static,
 >(
     service: InboxService<R>,
 ) -> Router {
+    let registration = crate::api::consumer_registration::routes(Arc::clone(&service.repository));
+    let self_access = crate::api::consumer_self::routes(Arc::clone(&service.repository));
+    let consumer_inbox = crate::api::consumer_inbox::routes(Arc::clone(&service.repository));
+    let consumer_actions = crate::api::consumer_actions::routes(Arc::clone(&service.repository));
+    let producer_identity = crate::api::producer_identity::routes(Arc::clone(&service.repository));
     finish(
         inbox_routes()
+            .merge(registration)
+            .merge(self_access)
+            .merge(consumer_inbox)
             .merge(integrations::routes())
-            .merge(consumers::routes())
+            .merge(producer_identity)
+            .merge(consumer_actions)
             .merge(openapi::core_swagger_ui()),
         service,
     )
@@ -66,7 +80,7 @@ fn finish<R: InboxRepository + 'static>(
         .with_state(Arc::new(service))
 }
 
-pub(super) async fn no_store(mut response: Response) -> Response {
+pub(crate) async fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
         "cache-control",
         axum::http::HeaderValue::from_static("no-store"),
@@ -113,19 +127,6 @@ async fn health<R: InboxRepository>(
 ) -> Result<Json<HealthResponse>, ServiceError> {
     service.health().await?;
     Ok(Json(HealthResponse { status: "ok" }))
-}
-
-#[derive(Deserialize, utoipa::IntoParams)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[into_params(parameter_in = Query)]
-struct PageQuery {
-    /// Include superseded completions and terminal requests (history). Default: active records only.
-    #[param(default = false)]
-    include_inactive: Option<bool>,
-    #[param(minimum = 0, default = 0)]
-    after: Option<i64>,
-    #[param(minimum = 1, maximum = 100, default = 50)]
-    limit: Option<i64>,
 }
 
 /// Read this consumer's Inbox without marking records read or consuming them for others.

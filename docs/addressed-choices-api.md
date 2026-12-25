@@ -86,12 +86,10 @@ NUL в текстовых данных обращения/ответа/отчё�
 Из корня AInbox, через общую блокировку проверок рабочей копии TodoGraph:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:/Example Tools/boy-scout/scripts/invoke-verify.ps1' -SessionId '<unique-session-id>' -Command '& ''C:/Example Projects/AInbox/scripts/verify-choices.ps1'' -Postgres'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:/Example Tools/boy-scout/scripts/invoke-verify.ps1' -SessionId '<unique-session-id>' -Command '& ''C:/Example Projects/AInbox/scripts/verify-choices.ps1'''
 ```
 
-`-Postgres` разрешён только после явного согласия на уже настроенную выделенную `ainbox_test`.
-Скрипт читает собственный DPAPI-профиль, не печатает DSN и не создаёт БД/роль.
-Без этого флага выполняются fmt/clippy/обычные тесты; PostgreSQL-тест остаётся ignored,
-что **не является** проверкой долговременного хранения. Новые проверки:
-`tests/choices_postgres.rs`; настоящего Telegram/OpenCode worker они не запускают.
+Выполняются fmt/Clippy/workspace tests, включая HTTP и SQLite-проверки.
+PostgreSQL-only тесты и флаг удалены вместе со старым runtime. Настоящие
+Telegram/OpenCode workers и рабочие БД этим сценарием не запускаются.
 Все сборки этого скрипта используют отдельный `artifacts/choices-target`, не заменяя общий `target/debug/ainbox.exe`.

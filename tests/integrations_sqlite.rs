@@ -354,12 +354,9 @@ async fn open_registration_is_atomic_scoped_private_revocable_and_restart_safe()
             .as_object()
             .unwrap()
             .keys()
-            .all(|path| !path.contains("native-permission")
-                && (!path.contains("completion")
-                    || path == "/v1/producers/current/completion-policy"))
+            .all(|path| !path.contains("native-permission") && !path.contains("completion"))
     );
-    assert!(spec["paths"]["/v1/producers/current/completion-policy"]["get"].is_object());
-    assert!(spec["paths"]["/v1/producers/current/completion-policy"]["put"].is_null());
+    assert!(spec["paths"]["/v1/producers/current/completion-policy"].is_null());
     let probe = native::open(&path, true).await;
     assert_eq!(
         native::scalar::<Vec<u8>>(

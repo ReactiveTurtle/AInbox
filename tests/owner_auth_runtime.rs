@@ -250,7 +250,7 @@ async fn actual_owner_registration_login_and_restart() {
         )
         .await
         .unwrap(),
-        12
+        13
     );
     assert_eq!(
         native::scalar::<i64>(

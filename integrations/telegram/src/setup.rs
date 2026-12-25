@@ -1,5 +1,6 @@
 //! Local operational setup. No public admin server, automatic reenrollment or plaintext secrets.
 pub mod control_link;
+mod hub_link;
 use crate::{Adapter, Bot, Consumer, Error, secrets::SecretStore};
 use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,8 @@ struct Config {
     offset: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     control_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hub: Option<crate::relay::Binding>,
 }
 
 #[derive(Serialize)]
@@ -69,6 +72,16 @@ pub struct SetupStatus {
     pub pairing_expires_at: Option<i64>,
     pub candidate: Option<Candidate>,
     pub delivery: Option<crate::Status>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hub: Option<HubStatus>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubStatus {
+    pub origin: String,
+    pub device_id: String,
+    pub label: String,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +121,12 @@ fn decode(body: String) -> Result<Config, Error> {
             .as_ref()
             .is_some_and(|p| p.user_id <= 0 || p.user_id != p.chat_id)
         || state.recipient.is_some() && state.bot.is_none()
+        || state.hub.as_ref().is_some_and(|hub| {
+            crate::relay::origin(&hub.origin).is_err()
+                || !crate::relay::valid_id(&hub.device_id)
+                || !crate::hub::valid_label(&hub.label)
+                || state.bot.is_none()
+        })
     {
         return Err(Error::ForeignState);
     }
@@ -136,6 +155,11 @@ impl Config {
             pairing_expires_at: pairing.map(|p| p.expires),
             candidate: pairing.and_then(|p| p.candidate.clone()),
             delivery: None,
+            hub: self.hub.as_ref().map(|hub| HubStatus {
+                origin: hub.origin.clone(),
+                device_id: hub.device_id.clone(),
+                label: hub.label.clone(),
+            }),
         }
     }
 }
@@ -176,7 +200,7 @@ impl<S: SecretStore> Setup<S> {
                 let count:i64=tx.query_row("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",[],|r|r.get(0)).map_err(storage)?;
                 if count!=0 { return Err(Error::ForeignState); }
                 let core=origin.as_ref().ok_or(Error::SetupIncomplete)?;
-                let config=Config { origin:core.clone(),profile:fresh_profile,registration:Registration::New,bot:None,recipient:None,pairing:None,offset:0,control_origin:None };
+                let config=Config { origin:core.clone(),profile:fresh_profile,registration:Registration::New,bot:None,recipient:None,pairing:None,offset:0,control_origin:None,hub:None };
                 tx.execute_batch(&format!("CREATE TABLE setup(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL);PRAGMA application_id={APPLICATION_ID};PRAGMA user_version=1;")).map_err(storage)?;
                 tx.execute("INSERT INTO setup VALUES(1,?1)",[serde_json::to_string(&config).map_err(|_|Error::Storage)?]).map_err(storage)?;
             } else if id!=APPLICATION_ID || version!=1 { return Err(Error::ForeignState); }
@@ -243,6 +267,18 @@ impl<S: SecretStore> Setup<S> {
             .get(&state.reference(role))?
             .ok_or(Error::CredentialMissing)
     }
+    fn configured_bot(&self, state: &Config) -> Result<Bot, Error> {
+        if let Some(hub) = &state.hub {
+            Bot::via_hub(
+                state.bot.as_ref().ok_or(Error::SetupIncomplete)?.id,
+                &hub.origin,
+                &hub.device_id,
+                &self.token(state, "hub")?,
+            )
+        } else {
+            self.bot_for(self.token(state, "bot")?)
+        }
+    }
     pub async fn status(&self, now: i64) -> Result<SetupStatus, Error> {
         delivery_status(&self.directory, self.load().await?, now)
     }
@@ -282,6 +318,9 @@ impl<S: SecretStore> Setup<S> {
     }
     pub async fn connect_bot(&mut self, token: String) -> Result<(), Error> {
         let mut state = self.load().await?;
+        if state.hub.is_some() {
+            return Err(Error::Conflict);
+        }
         let bot = self.bot_for(token.clone())?;
         let identity = bot.identify().await?;
         bot.no_webhook().await?;
@@ -341,7 +380,7 @@ impl<S: SecretStore> Setup<S> {
             return Err(Error::Conflict);
         }
         let identity = state.bot.as_ref().ok_or(Error::SetupIncomplete)?;
-        let bot = self.bot_for(self.token(&state, "bot")?)?;
+        let bot = self.configured_bot(&state)?;
         bot.verify_identity().await?;
         bot.no_webhook().await?;
         let code = random_hex()?;
@@ -360,6 +399,12 @@ impl<S: SecretStore> Setup<S> {
         };
         state.pairing = Some(pairing);
         self.save(&state).await?;
+        let pairing = state.pairing.as_ref().ok_or(Error::Storage)?;
+        bot.register_pairing(
+            pairing.hash.as_deref().ok_or(Error::Storage)?,
+            pairing.expires,
+        )
+        .await?;
         Ok(challenge)
     }
     pub async fn poll_pairing(&mut self, now: i64) -> Result<SetupStatus, Error> {
@@ -373,7 +418,7 @@ impl<S: SecretStore> Setup<S> {
         if pairing.hash.is_none() {
             return Ok(state.status(now));
         }
-        let bot = self.bot_for(self.token(&state, "bot")?)?;
+        let bot = self.configured_bot(&state)?;
         bot.verify_identity().await?;
         bot.no_webhook().await?;
         let updates = bot.updates(state.offset).await?;
@@ -458,7 +503,7 @@ impl<S: SecretStore> Setup<S> {
         };
         let recipient = state.recipient.as_ref().ok_or(Error::SetupIncomplete)?;
         let saved_bot = state.bot.as_ref().ok_or(Error::SetupIncomplete)?;
-        let bot = self.bot_for(self.token(&state, "bot")?)?;
+        let bot = self.configured_bot(&state)?;
         if bot.id() != saved_bot.id {
             return Err(Error::Conflict);
         }
@@ -488,14 +533,16 @@ fn delivery_status(directory: &Path, state: Config, now: i64) -> Result<SetupSta
         };
         let bot = state.bot.as_ref().ok_or(Error::ForeignState)?;
         let recipient = state.recipient.as_ref().ok_or(Error::ForeignState)?;
-        let binding = serde_json::json!([
-            state.origin,
+        let binding = crate::adapter_binding(
+            &state.origin,
             id,
             bot.id,
-            recipient.user_id,
-            recipient.chat_id
-        ])
-        .to_string();
+            recipient.chat_id,
+            state
+                .hub
+                .as_ref()
+                .map(|hub| (hub.origin.as_str(), hub.device_id.as_str())),
+        );
         status.delivery = crate::journal::Journal::read_status(&path, &binding)?;
     }
     Ok(status)

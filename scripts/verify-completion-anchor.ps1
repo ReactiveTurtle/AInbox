@@ -1,8 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$TargetDirectory,
-    [switch]$Workspace,
-    [switch]$Postgres,
-    [switch]$HttpPostgres
+    [switch]$Workspace
 )
 $ErrorActionPreference = 'Stop'
 if (-not $env:BOY_SCOUT_VERIFY_SESSION) { throw 'Run through boy-scout/scripts/invoke-verify.ps1.' }
@@ -37,22 +35,6 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     cargo test --locked --lib screenshots
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    if ($Postgres -or $HttpPostgres) {
-        # Explicit consent for the existing dedicated ainbox_test is required.
-        # The profile guard chooses only that DB; do not print the returned DSN.
-        . (Join-Path $PSScriptRoot 'ainbox-database.ps1')
-        $env:AINBOX_TEST_DATABASE_URL = Get-AInboxDatabaseConnection -TestDatabase
-    }
-    if ($Postgres) {
-        cargo test --locked --lib postgres::screenshots::tests::bindings_are_atomic_immutable_replay_safe_and_survive_reconnection -- --ignored --exact --test-threads=1
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    }
-    if ($HttpPostgres) {
-        # Separate consent: temporarily configure only a FREE test connection and
-        # restore it, with loopback native fixtures and no real bot/model calls.
-        cargo test --locked --lib service::telegram::screenshots::tests::http::admission_checks_native_before_insert_and_replays_original_http_request -- --ignored --exact --test-threads=1
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    }
     # Run the specific approved runtime scenario before the slower broad suite.
     if ($Workspace) {
         cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -72,9 +54,7 @@ try {
         workspaceClippyAndTests = [bool]$Workspace
         nativeOpenCode = $false
         telegram = $false
-        persistence = [bool]($Postgres -or $HttpPostgres)
-        httpAdmissionPostgres = [bool]$HttpPostgres
-        testDatabase = if ($Postgres -or $HttpPostgres) { 'ainbox_test' } else { $null }
+        persistence = $false
         verifiedAt = [DateTimeOffset]::UtcNow.ToString('o')
     } | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding UTF8
     Write-Output ('PASS completion-anchor verification: ' + $receipt)

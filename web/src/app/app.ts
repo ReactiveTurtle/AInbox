@@ -19,6 +19,14 @@ import { ConsumerAccess } from './consumer-access';
 import { OwnerLogin } from './owner-login';
 import { OwnerSession } from './owner-session';
 
+interface QuestionField {
+  type: 'text' | 'singleChoice' | 'multipleChoice';
+  title: string;
+  required: boolean;
+  description?: string;
+  options?: { label: string; description?: string }[];
+  allowCustom?: boolean;
+}
 interface Entry {
   id: string;
   kind: string;
@@ -29,6 +37,13 @@ interface Entry {
   sessionId: string | null;
   createdAtMillis: number | null;
   readAtMillis?: number | null;
+  sourceId?: number;
+  sessionTitle?: string;
+  projectId?: string;
+  executionId?: string;
+  messageId?: string;
+  requestId?: string;
+  questionFields?: QuestionField[];
 }
 interface Page {
   items: Entry[];
@@ -461,6 +476,7 @@ export class App {
             : row,
         ),
       );
+      if (!this.history()) this.entries.update((rows) => rows.filter((row) => row.id !== entry.id));
     } catch (error) {
       if (!current()) return;
       if (error instanceof HttpErrorResponse && [401, 403].includes(error.status))
@@ -506,5 +522,12 @@ export class App {
         } as Record<string, string>
       )[status] ?? 'Неизвестное состояние'
     );
+  }
+  protected fieldTypeLabel(kind: QuestionField['type']): string {
+    return {
+      text: 'Свободный текст',
+      singleChoice: 'Один вариант',
+      multipleChoice: 'Несколько вариантов',
+    }[kind];
   }
 }

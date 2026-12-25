@@ -37,14 +37,6 @@ pub struct ProducerRegistration {
 }
 
 pub trait IntegrationAdminRepository: Send + Sync {
-    fn completion_policy(
-        &self,
-    ) -> impl Future<Output = Result<crate::integrations::CompletionPolicy, ServiceError>> + Send;
-    fn set_completion_policy(
-        &self,
-        enabled: bool,
-        expected_revision: i64,
-    ) -> impl Future<Output = Result<crate::integrations::CompletionPolicy, ServiceError>> + Send;
     fn list_producer_registrations(
         &self,
     ) -> impl Future<Output = Result<Vec<ProducerRegistration>, ServiceError>> + Send;
@@ -73,10 +65,6 @@ pub fn routes<R: IntegrationAdminRepository + 'static, S: SecretStore + 'static>
     admin: Arc<LocalAdmin<S>>,
 ) -> Router {
     Router::new()
-        .route(
-            "/admin/completion-policy",
-            get(completion_policy::<R, S>).put(update_completion_policy::<R, S>),
-        )
         .route("/admin/producers", get(producers::<R, S>))
         .route(
             "/admin/producers/{id}/revoke",
@@ -98,33 +86,6 @@ async fn producers<R: IntegrationAdminRepository, S: SecretStore + 'static>(
 ) -> Result<Json<Vec<ProducerRegistration>>, ServiceError> {
     owner.admin.authorize(&headers, false)?;
     Ok(Json(owner.repository.list_producer_registrations().await?))
-}
-
-async fn completion_policy<R: IntegrationAdminRepository, S: SecretStore + 'static>(
-    State(owner): State<Arc<Owner<R, S>>>,
-    headers: HeaderMap,
-) -> Result<Json<crate::integrations::CompletionPolicy>, ServiceError> {
-    owner.admin.authorize(&headers, false)?;
-    Ok(Json(owner.repository.completion_policy().await?))
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UpdateCompletionPolicy {
-    enabled: bool,
-    expected_revision: i64,
-}
-async fn update_completion_policy<R: IntegrationAdminRepository, S: SecretStore + 'static>(
-    State(owner): State<Arc<Owner<R, S>>>,
-    headers: HeaderMap,
-    Json(draft): Json<UpdateCompletionPolicy>,
-) -> Result<Json<crate::integrations::CompletionPolicy>, ServiceError> {
-    owner.admin.authorize(&headers, true)?;
-    Ok(Json(
-        owner
-            .repository
-            .set_completion_policy(draft.enabled, draft.expected_revision)
-            .await?,
-    ))
 }
 
 #[derive(Deserialize)]

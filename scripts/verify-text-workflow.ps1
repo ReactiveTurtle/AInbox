@@ -1,4 +1,4 @@
-param([switch]$Postgres)
+param()
 $ErrorActionPreference = 'Stop'
 if (-not $env:BOY_SCOUT_VERIFY_SESSION) { throw 'Run through the shared invoke-verify.ps1 build/test lock.' }
 . (Join-Path $PSScriptRoot 'ainbox-build-cache.ps1')
@@ -15,14 +15,6 @@ try {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         cargo test --workspace --locked
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        if ($Postgres) {
-            & (Join-Path $PSScriptRoot 'check-postgres.ps1') -UseLocalProfile
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & (Join-Path $PSScriptRoot 'check-text-workflow.ps1')
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & (Join-Path $PSScriptRoot 'check-delivery.ps1')
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        }
     } finally { Pop-Location }
     Push-Location $todoGraph
     try {

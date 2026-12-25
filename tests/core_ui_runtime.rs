@@ -1,9 +1,9 @@
 //! Opt-in visible Chrome on production routers, disposable SQLite and Memory LocalAdmin.
 //! The copied executable is checked locked only: no Windows credential operations.
 use ainbox::{
-    secrets::SecretStore,
+    secrets::{SecretStore, SecretStoreError},
     service::{
-        InboxService, ServiceError,
+        InboxService,
         admin::{LocalAdmin, prepare_grant},
         consumer_admin::{self, ConsumerAdminRepository},
         http,
@@ -28,14 +28,14 @@ mod native;
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<HashMap<String, String>>>);
 impl SecretStore for Memory {
-    fn get(&self, name: &str) -> Result<Option<String>, ServiceError> {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretStoreError> {
         Ok(self.0.lock().unwrap().get(name).cloned())
     }
-    fn set(&self, name: &str, value: &str) -> Result<(), ServiceError> {
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().insert(name.into(), value.into());
         Ok(())
     }
-    fn delete(&self, name: &str) -> Result<(), ServiceError> {
+    fn delete(&self, name: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().remove(name);
         Ok(())
     }

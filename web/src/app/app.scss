@@ -206,6 +206,12 @@ summary,
 .message {
   line-height: 1.65;
 }
+.entry-context {
+  margin-bottom: 0.75rem;
+}
+.question-fields > li + li {
+  margin-top: 1.25rem;
+}
 dl {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

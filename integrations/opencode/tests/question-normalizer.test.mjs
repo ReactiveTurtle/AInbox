@@ -51,8 +51,19 @@ test("explicit choice custom false is retained, no custom answer inferred", () =
   assert.equal(normalizeQuestion(source, version).question.fields[1].allowCustom, false);
 });
 
-test("valid native omissions never become guessed required/title/custom defaults", () => {
-  for (const name of ["required", "title"]) {
+test("native 2.2.7 omitted required uses verified optional semantics for all supported fields", () => {
+  const source=form(),before=structuredClone(source);
+  for(const field of source.fields)delete field.required;
+  const snapshot=structuredClone(source);
+  const mapped=normalizeQuestion(source,version);
+  assert.deepEqual(mapped.question.fields.map(field=>field.required),[false,false,false]);
+  assert.deepEqual(source,snapshot);
+  assert.deepEqual(mapped.question.fields.map(field=>field.type),["text","singleChoice","multipleChoice"]);
+  assert.equal(normalizeQuestion(before,version).question.fields[1].required,true);
+});
+
+test("unverified native title/custom omissions remain unsupported", () => {
+  for (const name of ["title"]) {
     const source = form(); delete source.fields[0][name];
     error(source, "unsupported_native_question");
   }

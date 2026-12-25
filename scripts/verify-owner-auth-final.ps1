@@ -1,4 +1,4 @@
-param([ValidateSet('Faults','Quality')][string]$Stage='Faults', [string]$PlaywrightModule, [switch]$ResumeQuality)
+param([ValidateSet('Faults','Quality')][string]$Stage='Faults', [string]$PlaywrightModule)
 $ErrorActionPreference='Stop'
 if(-not $env:BOY_SCOUT_VERIFY_SESSION){throw 'Use invoke-verify.ps1'}
 $root=Split-Path -Parent $PSScriptRoot
@@ -46,7 +46,7 @@ try {
     }
     $result.uiProvenance="$handoff UI source/assets unchanged; native manifest permits ONLY verified R024-migration-count-correction; current native manifest retained; no UI rebuild/install"
     $production=@(Get-ChildItem src,web/src,migrations,$assets -Recurse -File | Get-FileHash -Algorithm SHA256 | Select-Object Path,Hash)
-    $production+=@(Get-ChildItem integrations/telegram/src,vendor/sqlx-core -Recurse -File | Get-FileHash -Algorithm SHA256 | Select-Object Path,Hash)
+    $production+=@(Get-ChildItem integrations/telegram/src -Recurse -File | Get-FileHash -Algorithm SHA256 | Select-Object Path,Hash)
     $production+=@(Get-FileHash Cargo.toml,Cargo.lock,integrations/telegram/Cargo.toml -Algorithm SHA256 | Select-Object Path,Hash)
     $production+=@(Get-FileHash tests/integration_policy_sqlite.rs -Algorithm SHA256 | Select-Object Path,Hash)
     $production | ConvertTo-Json | Set-Content (Join-Path $output 'source-before.json')
@@ -67,27 +67,6 @@ try {
     }else{
         $result.priorRuntimeEvidence=@('artifacts/owner-auth/ITR092-direct-runtime/7f73901724a447ab8c79dee0f0bd9b7c/receipt.json','artifacts/owner-auth/ITR093-auth-faults/c6538f5a50d54bdbbec7f0bfb9924003/receipt.json')
         foreach($receipt in $result.priorRuntimeEvidence){if((Get-Content $receipt -Raw | ConvertFrom-Json).status -ne 'passed'){throw 'Required prior runtime evidence not passed'}}
-        if($ResumeQuality){
-            $previous='artifacts/owner-auth/ITR093-auth-faults/6fd49e3bbc2b45e1a10802b3419f324e/receipt.json'
-            $prior=Get-Content $previous -Raw | ConvertFrom-Json
-            foreach($entry in (Get-Content (Join-Path (Split-Path -Parent $previous) 'source-before.json') -Raw | ConvertFrom-Json)){
-                $relative=[IO.Path]::GetRelativePath($root,$entry.Path).Replace('\','/')
-                $expected=$entry.Hash
-                if($relative -eq 'src/sqlite/tests.rs'){$expected=($nativeInputs | Where-Object {$_.path -eq 'src/sqlite/tests.rs'}).sha256}
-                if((Get-FileHash $entry.Path -Algorithm SHA256).Hash -ne $expected){throw "Prior independent quality input changed: $relative"}
-            }
-            foreach($name in @('ownedFmt','uiFormat','schema','defaultGraph','defaultClippy')){
-                $phase=@($prior.phases | Where-Object {$_.name -eq $name})
-                if($phase.Count -ne 1 -or $phase[0].exit -ne 0){throw "Required prior quality phase not passed: $name"}
-            }
-            $known=@('src/postgres.rs','src/postgres/completion.rs','src/postgres/delivery.rs','src/postgres/screenshot_completion.rs','src/service/telegram.rs','src/service/telegram/anchored_screenshots.rs','src/service/telegram/screenshots.rs')
-            if($prior.formatBaselineFiles.Count -ne 7 -or (Compare-Object @($prior.formatBaselineFiles | Sort-Object) @($known | Sort-Object))){throw 'Prior full-fmt baseline differs'}
-            $result.resumedFrom=$previous
-            $result.formatBaselineFiles=$prior.formatBaselineFiles
-            $result.notRepeatedIndependentPhases=@('uiFormat','fullFmt','schema','defaultGraph')
-            $formatBaseline=$true
-            Phase changedTestFmt {rustfmt --edition 2024 --check --config skip_children=true tests/owner_auth_runtime.rs src/sqlite/tests.rs tests/integration_policy_sqlite.rs}
-        }else{
         $ownedRust=@('tests/owner_auth_runtime.rs')
         foreach($manifest in @('artifacts/owner-auth/ITR087-phaseA/handoff-20261221-a/manifest.json','artifacts/owner-auth/ITR088-http/handoff/manifest.json','artifacts/owner-auth/ITR089-ui/handoff/manifest.json',"$handoff/manifest.json")){
             $ownedRust+=@(Get-Content $manifest -Raw | ConvertFrom-Json | Where-Object {$_.path.EndsWith('.rs') -and (Test-Path -LiteralPath $_.path)} | ForEach-Object {$_.path})
@@ -97,23 +76,10 @@ try {
         Phase ownedFmt {rustfmt --edition 2024 --check --config skip_children=true @ownedRust}
         $ownedUi=@('web/src/app/owner-session-policy.ts','web/src/app/owner-session.ts','web/src/app/owner-auth.interceptor.ts','web/src/app/owner-login.ts','web/src/app/owner-login.html','web/src/app/app.ts','web/src/app/app.html','web/src/app/app.config.ts','web/src/app/consumer-access.ts')
         Phase uiFormat {& ./web/node_modules/.bin/prettier.cmd --check @ownedUi}
-        Phase fullFmt {cargo fmt --all -- --check} -Diagnostic
-        $formatBaseline=$result.phases[-1].exit -ne 0
-        if($formatBaseline){
-            $known=@('src/postgres.rs','src/postgres/completion.rs','src/postgres/delivery.rs','src/postgres/screenshot_completion.rs','src/service/telegram.rs','src/service/telegram/anchored_screenshots.rs','src/service/telegram/screenshots.rs')
-            $actual=@(Get-Content (Join-Path $output 'fullFmt.log') | Select-String '^Diff in (.+):\d+:$' | ForEach-Object {
-                $full=$_.Matches[0].Groups[1].Value
-                if($full.StartsWith('\\?\')){$full=$full.Substring(4)}
-                [IO.Path]::GetRelativePath($root,$full).Replace('\','/')
-            } | Sort-Object -Unique)
-            $result.formatBaselineFiles=$actual
-            $result.formatBaselineProvenance='Existing scripts/verify-telegram-consumer.ps1:54-61; no unrelated formatting performed'
-            if($actual.Count -eq 0 -or @($actual | Where-Object {$_ -notin $known}).Count){throw 'Full fmt failure differs from verified seven-file legacy baseline'}
-        }
+        Phase fullFmt {cargo fmt --all -- --check}
         Phase schema {node scripts/check-integration-schema.cjs}
         Phase defaultGraph {cargo tree --offline --locked --prefix none --format '{p}'}
         if(@(Get-Content (Join-Path $output 'defaultGraph.log') | Where-Object {$_ -match '^(sqlx(-\S+)?|parking_lot(_core)?)\s'}).Count){throw 'Unexpected legacy dependency in default SQLite graph'}
-        }
         Phase defaultClippy {cargo clippy --offline --workspace --all-targets --locked -- -D warnings}
         Phase defaultTests {cargo test --offline --workspace --locked}
         Phase defaultBuild {cargo build --offline --locked}
@@ -134,21 +100,16 @@ try {
         Copy-Item "$round2/added-test-input.json" (Join-Path $candidate 'added-test-input.json')
         $tests | ConvertTo-Json | Set-Content (Join-Path $candidate 'quality-test-input-manifest.json')
         $candidateFiles | ConvertTo-Json | Set-Content (Join-Path $candidate 'candidate-manifest.json')
-        @{feature='default SQLite (no legacy-postgres)';command='cargo build --offline --locked';sourceManifest='../source-before.json';uiProvenance=$handoff;retainedBeforeLegacy=$true} | ConvertTo-Json | Set-Content (Join-Path $candidate 'build-provenance.json')
+        @{feature='SQLite';command='cargo build --offline --locked';sourceManifest='../source-before.json';uiProvenance=$handoff} | ConvertTo-Json | Set-Content (Join-Path $candidate 'build-provenance.json')
         $result.defaultCandidate=$candidate
         $result.defaultCandidateFiles=$candidateFiles
-        Phase legacyProvenance {& ./scripts/check-sqlx-core-patch.ps1}
-        Phase legacyClippy {cargo clippy --offline --workspace --all-targets --locked --features legacy-postgres -- -D warnings}
-        Phase legacyTests {cargo test --offline --workspace --locked --features legacy-postgres}
-        foreach($entry in $candidateFiles){if((Get-FileHash (Join-Path $candidate $entry.path) -Algorithm SHA256).Hash -ne $entry.sha256){throw 'Retained DEFAULT candidate changed after legacy checks'}}
-        $result.defaultCandidateStableAfterLegacy=$true
-        $result.status=if($formatBaseline){'checks-passed-with-format-baseline'}else{'passed'}
+        $result.status='passed'
     }
 }catch{$result.error=$_.Exception.Message;Write-Warning $_.Exception.Message}
 finally {
     try {
         try {
-        foreach($name in @('defaultTests','legacyTests')){
+        foreach($name in @('defaultTests')){
             $log=Join-Path $output ($name+'.log')
             if(Test-Path $log){
                 $text=Get-Content $log -Raw

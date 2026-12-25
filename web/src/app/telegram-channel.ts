@@ -77,11 +77,25 @@ export class TelegramChannel {
   protected readonly notice = signal('');
   protected readonly ownership = signal(false);
   protected readonly replyConsent = signal(false);
+  protected readonly questionConsent = signal(false);
   protected readonly command = signal('');
   protected readonly inboxes = signal<Inbox[]>([]);
   private readonly grants = signal<Consumer['grants']>([]);
   protected readonly accessConfirmed = signal(false);
   protected readonly grantsReady = signal(false);
+  protected readonly questionGrants = computed(() => {
+    const current = new Set(this.inboxes().map((item) => item.inbox));
+    return this.grants().filter((grant) => current.has(grant.inbox));
+  });
+  protected readonly questionAccessNeeded = computed(() =>
+    this.questionGrants().some((grant) => !grant.canAnswerQuestions),
+  );
+  protected readonly questionAccessPresent = computed(() =>
+    this.questionGrants().some((grant) => !!grant.canAnswerQuestions),
+  );
+  protected readonly questionAllowedCount = computed(
+    () => this.questionGrants().filter((grant) => !!grant.canAnswerQuestions).length,
+  );
   protected readonly accessNeeded = computed(() =>
     this.inboxes().some((inbox) => !this.grants().some((grant) => grant.inbox === inbox.inbox)),
   );
@@ -114,6 +128,7 @@ export class TelegramChannel {
         this.grantSnapshot = '';
         this.ownership.set(false);
         this.replyConsent.set(false);
+        this.questionConsent.set(false);
         this.busy.set(false);
         this.grantsReady.set(false);
       }
@@ -213,6 +228,7 @@ export class TelegramChannel {
     if (snapshot !== this.grantSnapshot) {
       this.accessConfirmed.set(false);
       this.replyConsent.set(false);
+      this.questionConsent.set(false);
     }
     this.inboxes.set(inboxes);
     this.grants.set(consumer.grants);
@@ -369,6 +385,33 @@ export class TelegramChannel {
       if (enabled) await this.action('PUT', 'replies', { enabled: true });
       this.replyConsent.set(false);
       if (this.current(sequence, generation)) await this.load(sequence, generation);
+    });
+  }
+  protected questionAnswers(enabled: boolean): Promise<void> {
+    const setup = this.setup();
+    if (
+      !setup?.consumerId ||
+      !this.grantsReady() ||
+      !this.questionGrants().length ||
+      (enabled && !this.questionConsent())
+    )
+      return Promise.resolve();
+    const current = new Set(this.questionGrants().map((grant) => grant.inbox));
+    const grants = this.grants().map((grant) =>
+      current.has(grant.inbox) ? { ...grant, canAnswerQuestions: enabled } : { ...grant },
+    );
+    return this.run(async (sequence, generation) => {
+      this.questionConsent.set(false);
+      this.grantsReady.set(false);
+      await this.request('PUT', `/admin/consumers/${setup.consumerId}/grants`, { grants });
+      if (!this.current(sequence, generation)) return;
+      await this.load(sequence, generation);
+      if (this.current(sequence, generation))
+        this.notice.set(
+          enabled
+            ? 'Право ответа на вопросы текущих источников разрешено. Доставка и приём сообщений не изменены.'
+            : 'Право ответа на вопросы текущих источников отозвано. Ответы на итоги не изменены.',
+        );
     });
   }
 }

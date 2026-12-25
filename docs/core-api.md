@@ -22,7 +22,7 @@ SQLite core собран и проверен в изолированных nativ
 
 R004 (политика дочерних сессий, owner checkbox и её применение источником) проверен изолированно; принятие этого результата человеком ещё ожидается. Принятие прежнего native core не означает принятия всего R004 или готовность релиза.
 
-`serve-core` — отдельный режим того же `ainbox` executable, не микросервис и не второй backend в одном запросе. Он предоставляет SQLite consumer Inbox API и регистрацию. При привязке именно к IPv4 `127.0.0.1` также подключаются LocalAdmin, consumer admin routes и read-only личный `GET /admin/inbox`; на других loopback адресах они не подключаются. При заданном `AINBOX_UI_DIR` подключается собранный UI. PostgreSQL, OpenCode, Telegram/VK workers и исходящие provider callbacks не подключаются. Старые `serve`/`key` требуют feature `legacy-postgres`; `scripts/run-service.ps1` предназначен для старого режима.
+`serve-core` — режим того же `ainbox` executable, не микросервис и не второй backend в одном запросе. Он предоставляет SQLite Inbox API и регистрацию. При привязке именно к IPv4 `127.0.0.1` также подключаются owner auth, consumer admin routes, личный `GET /admin/inbox`, управление Telegram control и durable action dispatcher к зарегистрированным Producer. На других loopback адресах owner surface не подключается. При заданном `AINBOX_UI_DIR` подключается собранный UI. PostgreSQL и встроенные OpenCode/Telegram/VK workers не подключаются. Старые `serve`/`key`/`all` и PostgreSQL feature удалены; совместимые `/v1` aliases остаются.
 
 Режим принимает loopback-адрес, например `ainbox serve-core 127.0.0.1:5220`. Проверялась копия нового executable; старый executable может этот режим не поддерживать.
 

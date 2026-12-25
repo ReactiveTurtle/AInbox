@@ -1,0 +1,72 @@
+# Only dependency boundaries here. Do not opt into framework/style presets.
+preset = "minimal"
+fail_on = "warning"
+
+[analyzer]
+include = ["src/**/*.rs", "integrations/telegram/src/**/*.rs", "crates/ainbox-domain/src/**/*.rs", "crates/ainbox-application/src/**/*.rs"]
+exclude = ["**/target/**", "**/artifacts/**", "**/vendor/**"]
+respect_gitignore = false
+
+[rules.no-unwrap-expect]
+enabled = false
+
+[[scopes]]
+name = "model"
+paths = ["src/inbox.rs", "src/choices.rs", "src/text_requests.rs", "src/consumers.rs", "src/consumers/**", "src/integrations.rs", "src/integrations/**"]
+
+[[scopes]]
+name = "application"
+paths = ["src/service.rs", "src/service/**"]
+
+[[scopes]]
+name = "bootstrap"
+paths = ["src/bootstrap.rs", "src/bootstrap/**"]
+
+[[scopes]]
+name = "storage"
+paths = ["src/sqlite.rs", "src/sqlite/**"]
+
+[[scopes]]
+name = "adapters"
+paths = ["src/opencode.rs", "src/opencode/**", "src/telegram*.rs", "src/telegram*/**", "src/vk*.rs", "src/vk*/**", "integrations/telegram/src/**"]
+
+[[deny-scope-dep]]
+from = "model"
+to = ["application", "storage", "adapters", "bootstrap"]
+message = "The source-neutral model must not depend on application, persistence, channel adapters or bootstrap."
+
+[[restrict-use]]
+name = "no-io-in-model"
+scope = "model"
+deny = ["axum", "axum::**", "reqwest", "reqwest::**", "rusqlite", "rusqlite::**", "tokio_rusqlite", "tokio_rusqlite::**", "tokio", "tokio::**", "std::fs", "std::fs::**", "std::net", "std::net::**", "std::process", "std::process::**"]
+message = "HTTP, persistence and OS I/O belong outside the source-neutral model."
+
+[[scopes]]
+name = "domain-crate"
+paths = ["crates/ainbox-domain/src/**"]
+
+[[scopes]]
+name = "application-crate"
+paths = ["crates/ainbox-application/src/**"]
+
+[[restrict-use]]
+name = "domain-inward-only"
+scope = "domain-crate"
+deny = ["ainbox_application", "ainbox_application::**", "ainbox", "ainbox::**", "axum", "axum::**", "reqwest", "reqwest::**", "rusqlite", "rusqlite::**", "tokio_rusqlite", "tokio_rusqlite::**", "tokio", "tokio::**", "keyring", "keyring::**", "utoipa", "utoipa::**", "std::fs", "std::fs::**", "std::io", "std::io::**", "std::net", "std::net::**", "std::process", "std::process::**"]
+message = "Domain must not depend on application, root adapters or I/O."
+
+[[restrict-use]]
+name = "application-inward-only"
+scope = "application-crate"
+deny = ["ainbox", "ainbox::**", "axum", "axum::**", "reqwest", "reqwest::**", "rusqlite", "rusqlite::**", "tokio_rusqlite", "tokio_rusqlite::**", "tokio", "tokio::**", "keyring", "keyring::**", "utoipa", "utoipa::**", "std::fs", "std::fs::**", "std::io", "std::io::**", "std::net", "std::net::**", "std::process", "std::process::**"]
+message = "Application depends inward on domain and ports, not root API, infrastructure or I/O."
+
+[[scopes]]
+name = "dispatch-coordinator"
+paths = ["crates/ainbox-application/src/dispatch/coordinator.rs"]
+
+[[restrict-use]]
+name = "dispatch-transport-dip"
+scope = "dispatch-coordinator"
+deny = ["reqwest", "reqwest::**", "crate::infrastructure", "crate::infrastructure::**", "super::super::super::infrastructure", "super::super::super::infrastructure::**"]
+message = "The pure dispatch coordinator uses ports, not HTTP or concrete infrastructure."

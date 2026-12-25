@@ -1,4 +1,8 @@
 use crate::{Entry, Error, ItemState, Status};
+mod question_cleanup;
+mod question_notices;
+mod questions;
+mod read_dismissal;
 pub(super) mod replies;
 pub mod test_delivery;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -9,6 +13,7 @@ use std::{
 use tokio_rusqlite::Connection;
 
 const APPLICATION_ID: i64 = 0x5447_4331;
+const SUPPORTED_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
 const SCHEMA: &str = "
 CREATE TABLE adapter(binding TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),cutoff INTEGER NOT NULL);
 CREATE TABLE items(id INTEGER PRIMARY KEY,content TEXT,obsolete INTEGER NOT NULL CHECK(obsolete IN(0,1)));
@@ -23,6 +28,9 @@ pub(crate) struct Part {
     pub ordinal: i64,
     pub text: String,
     pub message_id: Option<i64>,
+    pub markup: Option<serde_json::Value>,
+    pub view_key: Option<String>,
+    pub read: bool,
 }
 pub(crate) struct Journal {
     connection: Connection,
@@ -109,7 +117,7 @@ impl Journal {
                     tx.execute_batch(SCHEMA).map_err(storage)?;
                     tx.execute("INSERT INTO adapter VALUES(?1,0,0)", [&binding])
                         .map_err(storage)?;
-                } else if id != APPLICATION_ID || ![1,2,3,4].contains(&version) {
+                } else if id != APPLICATION_ID || !SUPPORTED_VERSIONS.contains(&version) {
                     return Err(Error::ForeignState);
                 }
                 let saved: String = tx
@@ -132,6 +140,11 @@ impl Journal {
                     tx.execute_batch(test_delivery::SCHEMA).map_err(storage)?;
                 }
                 if version < 4 { tx.execute_batch(replies::SCHEMA).map_err(storage)?; }
+                if version < 5 { tx.execute_batch(questions::SCHEMA).map_err(storage)?; }
+                if version < 6 { tx.execute_batch(question_notices::SCHEMA).map_err(storage)?; }
+                if version < 7 { tx.execute_batch(question_cleanup::SCHEMA).map_err(storage)?; }
+                if version < 8 { tx.execute_batch("ALTER TABLE question_drafts ADD COLUMN project_context TEXT; PRAGMA user_version=8;").map_err(storage)?; }
+                if version < 9 { tx.execute_batch(read_dismissal::SCHEMA).map_err(storage)?; }
                 // Ambiguous started requests are NEVER reset to pending after a crash/restart.
                 let recovered=tx.execute(
                     "UPDATE parts SET status='unknown' WHERE status='sending'",
@@ -139,7 +152,8 @@ impl Journal {
                 )
                 .map_err(storage)?;
                 let recovered_tests = tx.execute("UPDATE test_sends SET outcome='unknown' WHERE outcome='sending'", []).map_err(storage)?;
-                if recovered + recovered_tests > 0 {
+                let recovered_notices = tx.execute("UPDATE question_notices SET status='unknown' WHERE status='sending'", []).map_err(storage)?;
+                if recovered + recovered_tests + recovered_notices > 0 {
                     tx.execute("UPDATE adapter SET send_not_before_millis=max(send_not_before_millis,?1)",[crate::now_millis()?.checked_add(1100).ok_or(Error::Configuration)?]).map_err(storage)?;
                 }
                 tx.commit().map_err(storage)?;
@@ -191,9 +205,10 @@ impl Journal {
     }
     pub async fn observe(&self, entry: &Entry) -> Result<(), Error> {
         let id = entry.id;
-        let active = entry.state == ItemState::Active;
+        let active = entry.state == ItemState::Active && entry.read_at_millis.is_none();
+        let read = entry.read_at_millis;
         let content = entry.content();
-        let parts = if active && entry.informational() {
+        let parts = if active && (entry.informational() || entry.question.is_some()) {
             entry.parts()
         } else {
             Vec::new()
@@ -202,15 +217,34 @@ impl Journal {
         let reply_allowed = active
             && entry.completion.is_some()
             && entry.available_actions.iter().any(|kind| kind == "newTask");
+        let question_content = entry
+            .question
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| Error::InvalidResponse)?;
+        let question_grant = active
+            && entry.question.is_some()
+            && entry
+                .available_actions
+                .iter()
+                .any(|kind| kind == "answerQuestion");
+        let session_title = entry.session_title.clone();
+        let project_context = entry
+            .project_context
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| Error::InvalidResponse)?;
         self.call(move |db| {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage)?;
-            let previous: Option<(Option<String>, bool)> = tx
+            let previous: Option<(Option<String>, bool,Option<String>)> = tx
                 .query_row(
-                    "SELECT content,obsolete FROM items WHERE id=?1",
+                    "SELECT content,obsolete,question_content FROM items WHERE id=?1",
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?)),
                 )
                 .optional()
                 .map_err(storage)?;
@@ -225,10 +259,12 @@ impl Journal {
                     [id],
                 )
                 .map_err(storage)?;
-            } else if let Some((saved, _)) = previous {
+            } else if let Some((saved, _,saved_question)) = previous {
                 if saved.as_ref().is_some_and(|s| s != &content) {
                     return Err(Error::ContentConflict);
                 }
+                if saved_question.is_some()&&saved_question!=question_content{return Err(Error::ContentConflict);}
+                if saved_question.is_none(){tx.execute("UPDATE items SET question_content=?2 WHERE id=?1",params![id,question_content]).map_err(storage)?;}
                 if saved.is_none() {
                     tx.execute(
                         "UPDATE items SET content=?2 WHERE id=?1",
@@ -238,7 +274,7 @@ impl Journal {
                 }
                 // Existing/tombstoned entries never acquire another delivery on a later pass.
             } else {
-                tx.execute("INSERT INTO items(id,content,obsolete) VALUES(?1,?2,0)", params![id, content])
+                tx.execute("INSERT INTO items(id,content,obsolete,question_content) VALUES(?1,?2,0,?3)", params![id, content,question_content])
                     .map_err(storage)?;
                 let eligible: bool = tx
                     .query_row(
@@ -255,9 +291,12 @@ impl Journal {
                         )
                         .map_err(storage)?;
                     }
+                    questions::create(&tx,id,question_content.as_deref(),parts.len(),session_title.as_deref(),project_context.as_deref(),question_grant)?;
                 }
             }
             tx.execute("UPDATE items SET reply_allowed=?2 WHERE id=?1", params![id,reply_allowed]).map_err(storage)?;
+            if let Some(timestamp)=read { read_dismissal::observe(&tx,id,timestamp)?; }
+            else { questions::invalidate(&tx,id,active,question_grant)?; }
             tx.commit().map_err(storage)
         })
         .await
@@ -265,18 +304,26 @@ impl Journal {
     async fn parts(&self, cleanup: bool) -> Result<Vec<Part>, Error> {
         self.call(move |db| {
             let mut query = db.prepare(if cleanup {
-                "SELECT p.entry_id,p.ordinal,p.text,p.message_id FROM parts p JOIN items i ON i.id=p.entry_id WHERE i.obsolete=1 AND p.status='sent' ORDER BY p.entry_id,p.ordinal"
+                "SELECT p.entry_id,p.ordinal,p.text,p.message_id,i.read_at_millis IS NOT NULL FROM parts p JOIN items i ON i.id=p.entry_id WHERE i.obsolete=1 AND p.status='sent' ORDER BY p.entry_id,p.ordinal"
             } else {
-                "SELECT p.entry_id,p.ordinal,p.text,p.message_id FROM parts p JOIN items i ON i.id=p.entry_id WHERE i.obsolete=0 AND p.status='pending' AND (SELECT enabled FROM adapter)=1 AND NOT EXISTS(SELECT 1 FROM parts b WHERE b.entry_id=p.entry_id AND b.ordinal<p.ordinal AND b.status!='sent') ORDER BY CASE WHEN p.entry_id>(SELECT last_attempt_entry FROM adapter) THEN 0 ELSE 1 END,p.entry_id,p.ordinal"
+                "SELECT p.entry_id,p.ordinal,p.text,p.message_id,i.read_at_millis IS NOT NULL FROM parts p JOIN items i ON i.id=p.entry_id WHERE i.obsolete=0 AND p.status='pending' AND (SELECT enabled FROM adapter)=1 AND NOT EXISTS(SELECT 1 FROM parts b WHERE b.entry_id=p.entry_id AND b.ordinal<p.ordinal AND b.status!='sent') ORDER BY CASE WHEN p.entry_id>(SELECT last_attempt_entry FROM adapter) THEN 0 ELSE 1 END,p.entry_id,p.ordinal"
             }).map_err(storage)?;
-            query.query_map([], |r| Ok(Part { entry_id:r.get(0)?, ordinal:r.get(1)?, text:r.get(2)?, message_id:r.get(3)? })).map_err(storage)?.collect::<Result<Vec<_>, _>>().map_err(storage)
+            query.query_map([], |r| Ok(Part { entry_id:r.get(0)?, ordinal:r.get(1)?, text:r.get(2)?, message_id:r.get(3)?,markup:None,view_key:None,read:r.get(4)? })).map_err(storage)?.collect::<Result<Vec<_>, _>>().map_err(storage)
         }).await
     }
     pub async fn cleanup(&self) -> Result<Vec<Part>, Error> {
         self.parts(true).await
     }
     pub async fn pending(&self) -> Result<Vec<Part>, Error> {
-        self.parts(false).await
+        let mut parts = self.parts(false).await?;
+        for part in &mut parts {
+            if let Some(view) = self.question_view(part.entry_id, part.ordinal).await? {
+                part.text = view.text;
+                part.markup = Some(view.markup);
+                part.view_key = Some(view.key);
+            }
+        }
+        Ok(parts)
     }
     pub async fn begin(&self, id: i64, ordinal: i64, now: i64) -> Result<bool, Error> {
         self.call(move |db| {
@@ -368,7 +415,7 @@ fn status_snapshot(db: &mut rusqlite::Connection, binding: Option<&str>) -> Resu
     let version: i64 = tx
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(storage)?;
-    if id != APPLICATION_ID || ![1, 2, 3, 4].contains(&version) {
+    if id != APPLICATION_ID || !SUPPORTED_VERSIONS.contains(&version) {
         return Err(Error::ForeignState);
     }
     if let Some(binding) = binding {

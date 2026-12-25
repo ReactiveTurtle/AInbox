@@ -1,5 +1,93 @@
 # Контракт: сохранение вопросов Producer без исполнения ответов
 
+## Контекст проекта R053 — реализован и проверен, не установлен
+
+Active-публикация и разрешённая Consumer-проекция получили необязательный
+`projectContext: { "title": "AInbox", "iconText": "📁" }`. Нужен непустой
+`sourceRef.projectId`; он остаётся идентификатором, а контекст — только отображением.
+Title:1–240символов, optional iconText:1–16, непустые, без управляющих символов;
+лишние ключи не принимаются. Это не URL, asset API, callback или новый action grant.
+URI/aliases, прежние поля, ID, токены и права сохраняются. Owner UI не расширяется.
+
+Снимок неизменяем, как прочее содержимое обращения: повторы идентичны; добавление,
+изменение или удаление контекста у уже сохранённого active даёт409. Старая история
+не обогащается и не доставляется заново. Поздний active после tombstone может
+сохранить display snapshot, но не оживить обращение/доставку. Core добавляет только
+`202612240001_project_context.sql`;36прежних SQL-файлов сохраняются по хешам.
+
+OpenCode-плагин читает Project API своего проверенного host2.2.7 и выбирает только
+точный Location.project.id/canonical, не первый/последний активный проект. Если имя
+не задано, берётся basename подтверждённой canonical-папки, не полный путь/worktree.
+Если нет пригодного текстового emoji, используется общий📁; картинки/data URI/URL
+не скачиваются. Контекст фиксируется при первом снимке вопроса; rename/reopen не
+меняют публикацию. Ошибка чтения display metadata не подавляет сам вопрос.
+
+Telegram показывает проект в исходном полном сообщении и во всех шагах typed
+ответа, включая подтверждение. Журнал адаптераv8 хранит context рядом с черновиком;
+переход v7→v8 добавляет nullable-колонку, сохраняя bindings, IDs, флаги, черновики,
+операции и старые fingerprint layouts. Наличие контекста не меняет адрес ответа
+и не выдаёт права. Рабочая установка этим изменением исходников не обновляется.
+
+`scripts/verify-project-context.ps1`: только через общую invoke-verify блокировку;
+`-BackendOnly` — лишь core, `-TargetedOnly` — адресные core/adapter/fake Bot/native
+проверки. Полный режим также Node workspace и существующий Rust quality gate.
+Полный результат: `artifacts/telegram-project-context/b645e0e7b9ca4110a99d1d8e0152b0dd/receipt.json`
+(`passed-not-installed`), Rust quality `6b54611d6dfb4c189abde61db0245497`:
+fmt/строгий Clippy/архитектура/352 workspace tests PASS,15 opt-in ignored, build.
+Node240 и адресные HTTP/SQLite/source/adapter/fake Bot сценарии переиспользованы
+по проверенным хешам. Рабочие OpenCode/Telegram не обновлены; live-показ нового
+контекста не проверен. Старые SQL сохранены, проверочный кэш очищен.
+
+## Native binding — 23.12.2026
+
+Для OpenCode 2.2.7 отдельно реализован `native-question-client.mjs` с официальным
+`@opencode/client` строго 2.2.7 (MIT). `Service.discover`/`Service.headers` используют
+штатную локальную регистрацию и auth; `ensure`/`stop` не вызываются. До forms
+проверяются PID текущего процесса, версия и явная location/project. Чужой процесс
+или проект отклоняется без fallback. Credentials не попадают в plugin options,
+storage или diagnostics; forms-запросы не следуют redirects и не повторяют POST.
+Локальная регистрация сервиса при этом считается доверенной; её discovery-probe
+выполняет сама библиотека до прикладных guards.
+
+Адаптер отдельно проверен **внутри private OpenCode**: pending/detail, точные
+singleChoice/text/multipleChoice ответы root и текстовый ответ child, отказ при
+parent SID + child form ID, повторе после settlement; обе свои session удалены.
+Model/core/Telegram calls отсутствуют. WorkspaceID и standalone host без штатной
+регистрации пока не поддерживаются; проверенный путь — managed loopback host.
+
+Source scheduler теперь подключён в исходном коде: public form events и startup
+pending snapshot проходят через durable question bridge. Completion-флаги и
+includeChildSessions на вопросы не действуют. Ошибка native binding не останавливает
+completion. После повторного запуска известные формы сверяются адресно; отсутствие
+в списке или ошибка связи не означает закрытия. Дубли не создают новую публикацию.
+Root/child active и terminal cleanup проверены private native→fake core при global
+completion OFF и пустой completion selection; Node207 PASS, frozen package loader PASS.
+
+Callback `answerQuestion` теперь тоже подключён в исходном коде: existing action
+ledger выбирает точную опубликованную пару externalId/sourceRef, проверяет native
+content и значения полей, затем отправляет один адресный form reply. Успех требует
+подтверждённого точного native answer; uncertain outcome остаётся `unknown` без
+повторного применения. Private root/child callback и dedup проверены, Node220 PASS.
+
+Telegram input/rendering также подключены в исходном коде и проверены сквозными
+fake Bot→real core/Node→fake native tests (Rust309/Node220): journalv5/drafts,
+buttons/text/explicit submit, parallel root/child/restart/unknown/cleanup.
+Отдельное setup UI consent на canAnswerQuestions подключено и проверено в видимом
+Chrome: старый completion consent не расширяется, task/read права сохраняются,
+будущие источники не получают права автоматически. Рабочие grants не менялись.
+В ITR141 пакет UI/adapter/r026 отдельно установлен локально с согласия владельца.
+Journal v5 и сохранность данных, served UI hashes и active r026 в AInbox/boy-scout
+проверены без core/OpenCode restart. В ITR146 по отдельному согласию владельца
+replies/polling включены, action rights выданы только 137 текущим read-granted inbox
+без расширения чтения и process restart. Настройки подтверждены GET; реальный
+Bot/model E2E и все прежние клиентские окна не подтверждены.
+Повтор из корня проекта
+через общую `invoke-verify.ps1` блокировку с новым SessionId:
+`scripts/verify-native-questions.ps1 -Callback` (включает publication). Он запускает Node tests и собственный native
+host, не устанавливает приложение и не использует рабочие sessions/credentials.
+
+## Publication-first контракт
+
 **Статус: контракт согласован, AInbox-only реализация проверена (ITR-067), не установлена.** Пользователь выбрал порядок
 publication-first: сначала сохранить вопрос и его актуальность, затем отдельно
 спроектировать ответы через исходный Producer. Этот документ описывает конкретный
@@ -271,6 +359,42 @@ unsupported forms и restart. Реальные model calls не требуютс
 ```
 
 ## Изолированный native mapper ITR-071
+
+### Уточнения отображения R044 / ITR157 (исходники проверены, ещё не установлены)
+
+Вопрос и его карточка начинаются с «❓ Вопрос от агента» и показывают имя исходной
+сессии. Плагин заполняет существующий sessionTitle из адресно проверенной native
+metadata; старые события/названия не переписываются. Wizard показывает выбранные
+человеческие labels перед «Отправить»; длинная сводка явно обозначена как preview,
+точный typed answer сохраняется полностью. Завершение выбора не отправляет ответ.
+
+После подтверждённого результата остаётся отдельный receipt с ID вопроса, именем
+сессии и выбором. Accepted не означает выполнение агентом нового поручения;
+unknown/stale/rejected не выглядят как успех. Очистка устаревшей карточки не задерживается.
+Own adapter journal v6 сохраняет receipts, не backfill-ит старые ответы; неизвестный
+Bot outcome/crash не переотправляет notice/action, явный429 учитывает cooldown.
+
+Проверки: `artifacts/question-feedback/d549bc17b54140c5aebea115351ccebf/receipt.json`,
+232Node/317Rust,7question-flow fixtures, fmt/Clippy/build PASS. Рабочее применение
+нового adapter/source и настоящий Telegram тест этого отображения ещё не выполнены.
+Повтор только под общей блокировкой:
+`scripts/verify-question-feedback.ps1 -FormatOwned`.
+
+### История mapper
+
+**Уточнение R044 / ITR155:** live встроенный `question` в OpenCode2.2.7 передаёт
+поле string/options/custom без `required`. Прежний mapper отвергал его как
+`unsupported_native_question`, поэтому прежние fixtures с явным boolean не
+подтверждали настоящий сценарий. Изолированная проверка native2.2.7 установила:
+для string/multiselect отсутствие required эквивалентно false — missing/empty
+answer принимаются (204), при явном true отклоняются (400). В исправленных
+исходниках это нормализуется в явный `required:false` AInbox; его wire-контракт
+не меняется. Title/custom omissions и прочие неподдержанные constraints не
+разрешаются этим изменением. Исправление r028-question-required-20261224 применено
+по отдельному согласию:83loaded sources, без restart/reload. Live ответ пользователя
+из Telegram вернулся в точную native форму, GET подтвердил answered и ожидаемое
+значение. Владелец отметил отсутствие понятного подтверждения у бота: этот feedback
+ещё не исправлен; не считать весь UX завершённым. Ниже — исторические границы ITR071.
 
 `integrations/opencode/src/question-normalizer.mjs` содержит чистый
 `normalizeQuestion(form, nativeVersion)` для проверенного контракта2.2.7.

@@ -1,7 +1,7 @@
 use super::*;
 use ainbox::{
-    secrets::SecretStore,
-    service::{ServiceError, action_dispatch::ActionDispatcher, producer_actions},
+    secrets::{SecretStore, SecretStoreError},
+    service::{action_dispatch::ActionDispatcher, producer_actions},
 };
 use std::{
     collections::BTreeMap,
@@ -12,14 +12,14 @@ use std::{
 #[derive(Clone, Default)]
 pub(super) struct Memory(Arc<Mutex<BTreeMap<String, String>>>);
 impl SecretStore for Memory {
-    fn get(&self, key: &str) -> Result<Option<String>, ServiceError> {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretStoreError> {
         Ok(self.0.lock().unwrap().get(key).cloned())
     }
-    fn set(&self, key: &str, value: &str) -> Result<(), ServiceError> {
+    fn set(&self, key: &str, value: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().insert(key.into(), value.into());
         Ok(())
     }
-    fn delete(&self, key: &str) -> Result<(), ServiceError> {
+    fn delete(&self, key: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().remove(key);
         Ok(())
     }
@@ -39,7 +39,7 @@ pub(super) async fn serve_core(
         }),
     )
 }
-struct Native(Child);
+pub(super) struct Native(pub(super) Child);
 impl Drop for Native {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -47,6 +47,24 @@ impl Drop for Native {
     }
 }
 async fn native(f: &Fixture, lose: bool) -> (Native, PathBuf) {
+    spawn_native(f, if lose { "--lose-native-result" } else { "" }, false).await
+}
+pub(super) async fn native_questions(f: &Fixture, lose: bool) -> (Native, PathBuf) {
+    spawn_native(
+        f,
+        if lose {
+            "--questions-lose-result"
+        } else {
+            "--questions"
+        },
+        true,
+    )
+    .await
+}
+pub(super) async fn native_questions_project(f: &Fixture) -> (Native, PathBuf) {
+    spawn_native(f, "--questions-project", true).await
+}
+async fn spawn_native(f: &Fixture, mode: &str, questions: bool) -> (Native, PathBuf) {
     let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reserved.local_addr().unwrap().port();
     drop(reserved);
@@ -57,8 +75,8 @@ async fn native(f: &Fixture, lose: bool) -> (Native, PathBuf) {
         .arg(format!("{}/", f.core))
         .arg(port.to_string())
         .arg(&output);
-    if lose {
-        command.arg("--lose-native-result");
+    if !mode.is_empty() {
+        command.arg(mode);
     }
     let mut child = Native(
         command
@@ -94,7 +112,8 @@ async fn native(f: &Fixture, lose: bool) -> (Native, PathBuf) {
         f.reader_id,
         &[InboxGrant {
             inbox,
-            can_create_task: true,
+            can_create_task: !questions,
+            can_answer_questions: questions,
             ..InboxGrant::default()
         }],
     )

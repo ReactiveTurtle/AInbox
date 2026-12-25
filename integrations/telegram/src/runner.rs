@@ -48,7 +48,7 @@ pub async fn run_until(
         if stopping(Some(&stop)) {
             break;
         }
-        let wait = if error.is_some() {
+        let mut wait = if error.is_some() {
             let wait = backoff;
             backoff = (backoff * 2).min(Duration::from_secs(60));
             wait
@@ -56,6 +56,12 @@ pub async fn run_until(
             backoff = Duration::from_secs(2);
             Duration::from_secs(2)
         };
+        if error.is_none()
+            && let Some(deadline) = adapter.journal.next_question_message_deadline().await?
+        {
+            let remaining = deadline.saturating_sub(crate::now_millis()?).max(0) as u64;
+            wait = wait.min(Duration::from_millis(remaining));
+        }
         tokio::select! {
             _=tokio::time::sleep(wait)=>{},
             _=stop.changed()=>{},

@@ -128,7 +128,9 @@ impl InboxRepository for FixtureRepository {
             .filter(|(_, inbox, item)| {
                 *inbox == consumer.inbox
                     && item.id > after
-                    && (include_inactive || item.superseded_at_millis.is_none())
+                    && (include_inactive
+                        || (item.superseded_at_millis.is_none()
+                            && !state.receipts.contains_key(&item.id)))
             })
             .collect();
         let items: Vec<_> = all
@@ -255,7 +257,7 @@ async fn swagger_documents_real_routes_and_serves_only_local_assets_without_rela
     let spec: serde_json::Value = response.json().await.unwrap();
     assert_eq!(spec["openapi"], "3.1.0");
     assert_eq!(spec["info"]["title"], "AInbox API");
-    // ApiDoc always documents the shared routes; only a legacy build merges LegacyApiDoc.
+    // Shared routes retain their contract; retired native workers are not advertised.
     let legacy_routes = [
         ("/v1/notifications/{id}/completion", "get"),
         ("/v1/notifications/{id}/reply", "post"),
@@ -265,14 +267,7 @@ async fn swagger_documents_real_routes_and_serves_only_local_assets_without_rela
             "post",
         ),
     ];
-    assert_eq!(
-        spec["paths"].as_object().unwrap().len(),
-        if cfg!(feature = "legacy-postgres") {
-            18
-        } else {
-            14
-        }
-    );
+    assert_eq!(spec["paths"].as_object().unwrap().len(), 14);
     assert!(spec["security"].is_null());
     assert!(spec["paths"]["/health"]["get"]["security"].is_null());
     for (path, method) in [
@@ -291,13 +286,7 @@ async fn swagger_documents_real_routes_and_serves_only_local_assets_without_rela
         ("/v1/text-requests/{id}/reply", "post"),
         ("/v1/text-requests/{id}/resolve", "post"),
         ("/v1/text-requests/{id}/cancel", "post"),
-    ]
-    .into_iter()
-    .chain(
-        legacy_routes
-            .into_iter()
-            .filter(|_| cfg!(feature = "legacy-postgres")),
-    ) {
+    ] {
         let operation = &spec["paths"][path][method];
         assert_eq!(
             operation["security"],
@@ -307,7 +296,6 @@ async fn swagger_documents_real_routes_and_serves_only_local_assets_without_rela
             assert!(operation["responses"][status].is_object());
         }
     }
-    #[cfg(not(feature = "legacy-postgres"))]
     for (path, _) in legacy_routes {
         assert!(
             spec["paths"].get(path).is_none(),
@@ -464,43 +452,9 @@ async fn swagger_documents_real_routes_and_serves_only_local_assets_without_rela
 
 #[tokio::test]
 async fn authenticated_http_contract_and_independent_consumers() {
-    let repository = FixtureRepository::default();
-    let publisher = generate_token().unwrap();
-    let reader = generate_token().unwrap();
-    let other = generate_token().unwrap();
-    for (token, id, inbox, publish) in [
-        (&publisher, 1, "personal", true),
-        (&reader, 2, "personal", false),
-        (&other, 3, "other", true),
-    ] {
-        repository.0.lock().unwrap().consumers.insert(
-            token_hash(token),
-            Consumer {
-                id,
-                name: format!("source-{id}"),
-                inbox: inbox.into(),
-                can_read: true,
-                can_publish: publish,
-            },
-        );
-    }
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let app = http::router(InboxService::new(repository.clone()));
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
+    let (repository, [publisher, reader, other], origin, task) = read_contract::fixture().await;
     let client = reqwest::Client::new();
     let get = |key: &str| client.get(format!("{origin}/v1/inbox")).bearer_auth(key);
-    assert_eq!(
-        client
-            .get(format!("{origin}/health"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
     assert_eq!(
         client
             .get(format!("{origin}/v1/inbox"))
@@ -560,34 +514,8 @@ async fn authenticated_http_contract_and_independent_consumers() {
         post(&publisher, &invalid).send().await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
-    let marked = client
-        .put(format!("{origin}/v1/notifications/{}/read", original.id))
-        .bearer_auth(&publisher)
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        marked
-            .json::<InboxEntry>()
-            .await
-            .unwrap()
-            .read_at_millis
-            .is_some()
-    );
-    assert!(
-        post(&publisher, &draft)
-            .send()
-            .await
-            .unwrap()
-            .json::<InboxEntry>()
-            .await
-            .unwrap()
-            .read_at_millis
-            .is_some()
-    );
-    let unread: InboxPage = get(&reader).send().await.unwrap().json().await.unwrap();
-    assert_eq!(unread.items.len(), 1);
-    assert_eq!(unread.items[0].read_at_millis, Some(2345));
+    read_contract::mark_and_check(&client, &origin, [&publisher, &reader], &draft, original.id)
+        .await;
     let hidden: InboxPage = get(&other).send().await.unwrap().json().await.unwrap();
     assert!(hidden.items.is_empty());
     assert_eq!(
@@ -623,3 +551,6 @@ async fn authenticated_http_contract_and_independent_consumers() {
     task.abort();
     let _ = task.await;
 }
+
+#[path = "support/inbox_read.rs"]
+mod read_contract;

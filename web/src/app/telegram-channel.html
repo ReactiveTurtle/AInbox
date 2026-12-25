@@ -254,8 +254,9 @@
             </p>
           }
           <p class="muted">
-            Ответ на итог — новое поручение в исходную сессию. Вопросы и запросы разрешений пока не
-            подключены. Доставка не означает прочтение человеком.
+            Ответ на итог — новое поручение в исходную сессию. Ответ на вопрос передаётся только
+            исходному вопросу. Запросы разрешений агента пока не подключены. Доставка не означает
+            прочтение человеком.
           </p>
           @if (!setup.delivery?.repliesEnabled) {
             <label class="checkbox consent"
@@ -283,6 +284,54 @@
             <button type="button" class="secondary" (click)="replies(false)" [disabled]="busy()">
               Отключить ответы
             </button>
+          }
+          <h4>Ответы на вопросы</h4>
+          <p class="muted">
+            Это отдельное право, не ответ на итог и не разрешение действий агента. Выбор вариантов и
+            обычный текст собираются в черновик; передача — по кнопке «Отправить» в Telegram. Старые
+            уже учтённые сообщения после выдачи права не переотправляются.
+          </p>
+          @if (!setup.delivery?.repliesEnabled) {
+            <p class="muted">
+              Приём сообщений бота сейчас выключен. Выдача права на вопросы сама по себе его не
+              включает; согласие на получение сообщений нужно отдельно.
+            </p>
+          }
+          @if (grantsReady() && questionAccessNeeded()) {
+            <label class="checkbox consent">
+              <input
+                #questionConsentInput
+                type="checkbox"
+                [checked]="questionConsent()"
+                (change)="questionConsent.set(questionConsentInput.checked)"
+                [disabled]="busy()"
+              />
+              Разрешаю отвечать на вопросы текущих источников с доступом чтения.
+            </label>
+            <button
+              type="button"
+              (click)="questionAnswers(true)"
+              [disabled]="busy() || !grantsReady() || !questionConsent()"
+            >
+              Разрешить ответы на вопросы
+            </button>
+          }
+          @if (grantsReady() && questionAccessPresent()) {
+            <p class="access-ready">
+              ✓ Право ответа на вопросы разрешено для {{ questionAllowedCount() }} из
+              {{ questionGrants().length }} текущих источников.
+            </p>
+            <button
+              type="button"
+              class="secondary"
+              (click)="questionAnswers(false)"
+              [disabled]="busy()"
+            >
+              Запретить ответы на вопросы
+            </button>
+          }
+          @if (grantsReady() && !questionGrants().length) {
+            <p class="muted">Сначала отдельно разрешите чтение обращений нужных источников.</p>
           }
         }
       </section>

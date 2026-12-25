@@ -67,7 +67,47 @@ test("root and child questions publish with exact addresses and no completion po
   ]);
   assert.deepEqual(events[0].question.fields.map(field => field.type), ["singleChoice", "text", "multipleChoice"]);
   assert.equal(events[0].question.fields[0].options[0].value, " test ");
+  assert.deepEqual(events.map(item=>item.sessionTitle),["Session ses_root","Session ses_child"]);
   assert.ok(!JSON.stringify([...f.records]).includes("NATIVE_METADATA_SECRET"));
+});
+
+test("question session title is captured once; renames and pre-title journals do not mutate old events", async () => {
+  const f=fixture(),value=form();await f.add(value);await f.bridge.resolvePending();
+  f.sessions.set(value.sessionID,sessionInfo(value.sessionID,location,"project_one",{title:"Renamed session"}));
+  const first=(await publishAll(f.bridge)).events[0];assert.equal(first.sessionTitle,"Session ses_root");
+  await f.bridge.invalidate();await f.bridge.resolvePending();
+  assert.deepEqual((await publishAll(f.reopen())).events,[]);
+  const old=fixture();await old.add(form());await old.bridge.resolvePending();
+  const saved=old.saved();
+  for(const record of Object.values(saved.questions))delete record.event.sessionTitle;
+  for(const event of saved.outbox)delete event.sessionTitle;
+  const events=(await publishAll(old.reopen())).events;
+  assert.equal(events.length,1);assert.equal(Object.hasOwn(events[0],"sessionTitle"),false);
+});
+
+test("project snapshot is immutable through renames/reopen and metadata outages never block questions",async()=>{
+  const f=fixture();let reads=0,context={title:"Exact project",iconText:"🧰"};
+  const bridge=f.reopen({getProjectContext:async()=>{reads++;return context;}});
+  const value=f.remember(form());await bridge.observe(event(value));await bridge.resolvePending();
+  context={title:"Renamed project",iconText:"📁"};
+  const first=(await publishAll(bridge)).events[0];assert.deepEqual(first.projectContext,{title:"Exact project",iconText:"🧰"});assert.equal(reads,1);
+  const reopened=f.reopen({getProjectContext:async()=>{throw new Error("must not refresh immutable display");}});
+  await reopened.invalidate();await reopened.resolvePending();assert.deepEqual((await publishAll(reopened)).events,[]);
+  const old=fixture();await old.add(form());await old.bridge.resolvePending();
+  const oldBridge=old.reopen({getProjectContext:async()=>({title:"Do not enrich old events",iconText:"📁"})});
+  assert.equal(Object.hasOwn((await publishAll(oldBridge)).events[0],"projectContext"),false);
+  const unavailable=fixture();const missing=unavailable.reopen({getProjectContext:async()=>{throw new Error("metadata unavailable");}});
+  const next=unavailable.remember(form());await missing.observe(event(next));await missing.resolvePending();
+  const published=(await publishAll(missing)).events;assert.equal(published.length,1);assert.equal(published[0].sourceRef.projectId,"project_one");
+});
+
+test("unrepresentable native session titles are omitted without truncating or changing the exact address", async () => {
+  for(const title of ["", "x".repeat(241), "Line\nbreak"]){
+    const f=fixture();f.sessions.set("ses_root",sessionInfo("ses_root",location,"project_one",{title}));
+    await f.add(form());await f.bridge.resolvePending();
+    const event=(await publishAll(f.bridge)).events[0];
+    assert.equal(Object.hasOwn(event,"sessionTitle"),false);assert.equal(event.sourceRef.sessionId,"ses_root");
+  }
 });
 
 test("foreign envelope, native location/project and unavailable scope cannot admit a request", async () => {

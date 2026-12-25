@@ -1,13 +1,11 @@
 use super::{SqliteInbox, unavailable};
 use crate::{
-    consumers::actions::{ActionState, ConsumerActionDraft},
+    consumers::actions::ConsumerActionDraft,
     integrations::events::SourceReference,
-    service::{
-        ServiceError,
-        action_dispatch::{ActionDispatchRepository, DispatchJob},
-        admin::now,
-    },
+    service::{ServiceError, admin::now},
 };
+use ainbox_application::dispatch::{ActionDispatchRepository, DispatchJob, DispatchUnavailable};
+use ainbox_domain::consumers::actions::ActionState;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 const JOB: &str = "SELECT o.rowid AS ordinal,a.dispatch_id,a.payload,i.external_id,i.source_ref,p.api_base_url,c.route_key,c.credential_ref,c.key_hash FROM consumer_action_outbox o JOIN consumer_actions a ON a.dispatch_id=o.dispatch_id JOIN integration_items i ON i.notification_id=a.notification_id JOIN integrations p ON p.consumer_id=i.publisher_id JOIN consumers source ON source.id=p.consumer_id JOIN producer_action_connections c ON c.publisher_id=p.consumer_id WHERE source.revoked_at_millis IS NULL AND c.disabled_at_millis IS NULL AND ";
@@ -38,8 +36,8 @@ fn job(connection: &Connection, after: Option<i64>) -> Result<Option<DispatchJob
             credential_ref: row.get("credential_ref")?,
             key_hash: row.get("key_hash")?,
             external_id: row.get("external_id")?,
-            source_ref,
-            action,
+            source_ref: source_ref.into(),
+            action: action.into(),
         })
     };
     if let Some(after) = after {
@@ -52,17 +50,23 @@ fn job(connection: &Connection, after: Option<i64>) -> Result<Option<DispatchJob
 }
 
 impl ActionDispatchRepository for SqliteInbox {
-    async fn recover_action_dispatch(&self) -> Result<(), ServiceError> {
-        self.call(|connection|{connection.execute("UPDATE consumer_actions SET state='unknown',reason='outcomeUnknown' WHERE state='dispatching'",[]).map_err(unavailable)?;Ok(())}).await
+    async fn recover_action_dispatch(&self) -> Result<(), DispatchUnavailable> {
+        self.call(|connection|{connection.execute("UPDATE consumer_actions SET state='unknown',reason='outcomeUnknown' WHERE state='dispatching'",[]).map_err(unavailable)?;Ok(())}).await.map_err(|_| DispatchUnavailable)
     }
-    async fn pending_action_job(&self) -> Result<Option<DispatchJob>, ServiceError> {
-        self.call(|connection| job(connection, None)).await
+    async fn pending_action_job(&self) -> Result<Option<DispatchJob>, DispatchUnavailable> {
+        self.call(|connection| job(connection, None))
+            .await
+            .map_err(|_| DispatchUnavailable)
     }
-    async fn started_action_job(&self, after: i64) -> Result<Option<DispatchJob>, ServiceError> {
+    async fn started_action_job(
+        &self,
+        after: i64,
+    ) -> Result<Option<DispatchJob>, DispatchUnavailable> {
         self.call(move |connection| job(connection, Some(after)))
             .await
+            .map_err(|_| DispatchUnavailable)
     }
-    async fn begin_action_dispatch(&self, job: &DispatchJob) -> Result<bool, ServiceError> {
+    async fn begin_action_dispatch(&self, job: &DispatchJob) -> Result<bool, DispatchUnavailable> {
         let dispatch = job.dispatch_id.clone();
         let reference = job.credential_ref.clone();
         let hash = job.key_hash.clone();
@@ -79,22 +83,22 @@ impl ActionDispatchRepository for SqliteInbox {
             tx.execute("UPDATE consumer_actions SET state='dispatching',reason=NULL WHERE dispatch_id=?1",[&dispatch]).map_err(unavailable)?;
             tx.execute("UPDATE consumer_action_outbox SET started_at_millis=?2 WHERE dispatch_id=?1",params![dispatch,now()]).map_err(unavailable)?;
             tx.commit().map_err(unavailable)?;Ok(true)
-        }).await
+        }).await.map_err(|_| DispatchUnavailable)
     }
-    async fn reject_pending_action(&self, dispatch_id: &str) -> Result<(), ServiceError> {
+    async fn reject_pending_action(&self, dispatch_id: &str) -> Result<(), DispatchUnavailable> {
         let dispatch = dispatch_id.to_owned();
         self.call(move|connection|{
             let tx=connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(unavailable)?;
             tx.execute("UPDATE consumer_actions SET state='rejected',reason='callbackUnavailable' WHERE dispatch_id=?1 AND state='pending'",[&dispatch]).map_err(unavailable)?;
             tx.execute("DELETE FROM consumer_action_outbox WHERE dispatch_id=?1 AND started_at_millis IS NULL AND EXISTS(SELECT 1 FROM consumer_actions a WHERE a.dispatch_id=?1 AND a.state='rejected')",[&dispatch]).map_err(unavailable)?;
             tx.commit().map_err(unavailable)
-        }).await
+        }).await.map_err(|_| DispatchUnavailable)
     }
     async fn finish_action_dispatch(
         &self,
         dispatch_id: &str,
         state: ActionState,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<(), DispatchUnavailable> {
         let dispatch = dispatch_id.to_owned();
         self.call(move|connection|{
             let tx=connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(unavailable)?;
@@ -112,6 +116,6 @@ impl ActionDispatchRepository for SqliteInbox {
                 if matches!(state,ActionState::Accepted|ActionState::Stale|ActionState::Rejected){tx.execute("DELETE FROM consumer_action_outbox WHERE dispatch_id=?1",[&dispatch]).map_err(unavailable)?;}
             }
             tx.commit().map_err(unavailable)
-        }).await
+        }).await.map_err(|_| DispatchUnavailable)
     }
 }

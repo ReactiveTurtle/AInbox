@@ -106,7 +106,8 @@ async function closeOwnedBrowser(server, owner, cancelled) {
         app: { version: '2.2.7' },
         location: { directory: path.resolve(output, 'native-location'), workspaceID: 'work_policy', project: { id: 'project_policy' } },
         options: { enabled: true, profileId: 'native-policy', providerPort: port, sessions: ['ses_root', 'ses_child'], coreBaseUrl: `${origin}/`, retryIntervalMs: 1000 },
-        storage: { async get(key) { return structuredClone(records.get(key)); }, async set(key, value) { records.set(key, structuredClone(value)); } },
+         storage: { async get(key) { return structuredClone(records.get(key)); }, async set(key, value) { records.set(key, structuredClone(value)); },
+           async scan({prefix}) { return {entries:[...records].filter(([key])=>key.startsWith(prefix)).map(([key,value])=>({key,value:structuredClone(value)}))}; } },
         session: {
           async get({ sessionID }, { signal }) { assert.equal(signal.aborted, false); assert.ok(ctx.options.sessions.includes(sessionID)); return sessionInfo(sessionID, ctx.location, 'project_policy', sessionID === 'ses_child' ? { parentID: 'ses_root' } : {}); },
           message: { async get({ sessionID, messageID }, { signal }) { assert.equal(signal.aborted, false); assert.ok(ctx.options.sessions.includes(sessionID)); reads.push({ sessionID, messageID }); assert.ok(messages.has(messageID)); return structuredClone(messages.get(messageID)); } }
@@ -114,7 +115,7 @@ async function closeOwnedBrowser(server, owner, cancelled) {
         event: { subscribe({ signal }) { signal.addEventListener('abort', () => stream.close(), { once: true }); return stream; } }
       };
       stage = 'real-registration';
-      source = await startCompletionSource(ctx, { openSecrets: async () => ({ async read() { return token ?? null; }, async write(value) { assert.equal(token, undefined); token = value; } }), report: code => checks.push(`source-diagnostic:${code}`) });
+      source = await startCompletionSource(ctx, { openQuestions: async () => ({ listPending: async () => [], getForm: async () => { throw new Error('Unexpected native form fixture'); } }), openSecrets: async () => ({ async read() { return token ?? null; }, async write(value) { assert.equal(token, undefined); token = value; } }), report: code => checks.push(`source-diagnostic:${code}`) });
       await source.idle();
       assert.match(token, /^ainbox_[a-f0-9]{64}$/);
       const current = async () => { const p = await get('/v1/integrations/current'); policies.push({ id: p.id, includeChildSessions: p.includeChildSessions, enabledSinceMillis: p.enabledSinceMillis }); return p; };

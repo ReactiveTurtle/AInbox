@@ -50,16 +50,7 @@ try {
     if((Invoke-Phase adapterUnit {cargo test --offline --locked -p ainbox-telegram}) -ne 0){throw 'Adapter unit tests failed'}
     if(-not $TargetedOnly){
         $fmtExit=Invoke-Phase fullFmt {cargo fmt --all -- --check}
-        if($fmtExit -ne 0){
-            $known=@('src/postgres.rs','src/postgres/completion.rs','src/postgres/delivery.rs','src/postgres/screenshot_completion.rs','src/service/telegram.rs','src/service/telegram/anchored_screenshots.rs','src/service/telegram/screenshots.rs')
-            $actual=@(Get-Content (Join-Path $output 'fullFmt.log')|Select-String '^Diff in (.+):\d+:$'|ForEach-Object {
-                $full=$_.Matches[0].Groups[1].Value
-                if($full.StartsWith('\\?\')){$full=$full.Substring(4)}
-                [IO.Path]::GetRelativePath($root,$full).Replace('\','/')
-            }|Sort-Object -Unique)
-            if($actual.Count -eq 0 -or @($actual|Where-Object {$_ -notin $known}).Count){throw 'Full fmt failure is not the verified legacy baseline'}
-            $result.formatBaselineFiles=$actual
-        }
+        if($fmtExit -ne 0){throw 'Workspace formatting failed'}
         if((Invoke-Phase clippy {cargo clippy --offline --workspace --all-targets --locked --no-default-features -- -D warnings}) -ne 0){throw 'Clippy failed'}
         if((Invoke-Phase workspace {cargo test --offline --workspace --locked --no-default-features}) -ne 0){throw 'Workspace tests failed'}
         if((Invoke-Phase build {cargo build --offline --locked --no-default-features -p ainbox}) -ne 0){throw 'Core build failed'}

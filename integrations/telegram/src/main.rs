@@ -13,6 +13,11 @@ Commands:
   configure-control <http://127.0.0.1:port> --key-stdin  Offline OS-store control link
   serve                        Explicit managed control server and single delivery worker
   bot --token-stdin             Verify/store bot token from redirected stdin only
+  hub-connect <https://hub/> --key-stdin  Connect a NEW device profile (not a Bot token)
+  hub-enroll <device-label>     Local hub owner: issue one device key (shown ONCE)
+  hub-devices                  Local hub owner: list device identities (no keys)
+  hub-revoke <device-id>        Local hub owner: revoke one device key
+  hub-serve <http://127.0.0.1:port/> --polling-ownership-confirmed  Sole Bot ingress
   register                     Self-register Consumer once; initial grants empty
   pair --polling-ownership-confirmed  Issue one-use /start command (no getUpdates yet)
   poll-pair                    One long-poll attempt for the current challenge
@@ -22,7 +27,8 @@ Commands:
   run-once                     One explicit snapshot/delivery/cleanup tick
   run                          Continuous worker; Ctrl+C drains the current I/O and stops
 
-No autostart, replies, permissions or core admin access. Stop run before changing setup/pause.
+This CLI does not install autostart. Managed replies require separate owner consent and grants.
+No permission actions or core admin access. Stop run before changing setup/pause.
 Never pass a bot/Consumer token in arguments or environment variables.
 ";
 
@@ -60,10 +66,12 @@ async fn run() -> Result<(), Error> {
     // Validate ALL argument shapes before opening any state or reading a secret.
     let valid = match command {
         "init" => rest.len() == 1,
-        "status" | "register" | "poll-pair" | "enable" | "pause" | "run-once" | "run" | "serve" => {
-            rest.is_empty()
-        }
+        "status" | "register" | "poll-pair" | "enable" | "pause" | "run-once" | "run" | "serve"
+        | "hub-devices" => rest.is_empty(),
         "bot" => rest == ["--token-stdin"],
+        "hub-connect" => rest.len() == 2 && rest[1] == "--key-stdin",
+        "hub-enroll" | "hub-revoke" => rest.len() == 1,
+        "hub-serve" => rest.len() == 2 && rest[1] == "--polling-ownership-confirmed",
         "configure-control" => rest.len() == 2 && rest[1] == "--key-stdin",
         "pair" => rest == ["--polling-ownership-confirmed"],
         "confirm" => {
@@ -91,11 +99,40 @@ async fn run() -> Result<(), Error> {
     )
     .await?;
     if command == "serve" {
-        return serve(setup).await;
+        return ainbox_telegram::server::serve(
+            setup,
+            |binding| output(serde_json::json!({"state":"serving","control":binding})),
+            async {
+                let _ = tokio::signal::ctrl_c().await;
+            },
+        )
+        .await;
     }
     let result=async {
         match command {
             "init"=>{},
+            "hub-connect"=>{
+                if std::io::stdin().is_terminal() {return Err(Error::Configuration);}
+                let mut bytes=Vec::new();std::io::stdin().take(81).read_to_end(&mut bytes).map_err(|_|Error::Configuration)?;
+                if bytes.len()>80 {return Err(Error::Configuration);}
+                let key=String::from_utf8(bytes).map_err(|_|Error::Configuration)?;
+                return output(setup.connect_hub(&rest[0],key.trim_end_matches(['\r','\n']).to_owned()).await?);
+            },
+            "hub-enroll"|"hub-revoke"|"hub-serve"|"hub-devices"=>{
+                let hub=setup.hub().await?;
+                if command=="hub-serve" {
+                    return ainbox_telegram::hub::serve(hub,&rest[0],async{let _=tokio::signal::ctrl_c().await;}).await;
+                }
+                let result=async {
+                    match command {
+                        "hub-enroll"=>output(hub.enroll(&rest[0]).await?),
+                        "hub-devices"=>output(hub.devices().await?),
+                        _=>{hub.revoke(&rest[0]).await?;output(serde_json::json!({"revoked":true}))},
+                    }
+                }.await;
+                hub.close().await?;
+                return result;
+            },
             "configure-control"=>{
                 if std::io::stdin().is_terminal() { return Err(Error::Configuration); }
                 let mut bytes=Vec::new();std::io::stdin().take(130).read_to_end(&mut bytes).map_err(|_|Error::Configuration)?;
@@ -140,42 +177,6 @@ async fn run() -> Result<(), Error> {
     }.await;
     setup.close().await?;
     result
-}
-async fn serve(setup: Setup<WindowsSecrets>) -> Result<(), Error> {
-    let prepared = async {
-        let (binding, control) = setup.control_server().await?;
-        let address = binding
-            .control_origin
-            .strip_prefix("http://")
-            .ok_or(Error::Configuration)?;
-        let listener = tokio::net::TcpListener::bind(address)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        Ok::<_, Error>((binding, control, listener))
-    }
-    .await;
-    let (binding, control, listener) = match prepared {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            setup.close().await?;
-            return Err(error);
-        }
-    };
-    let (manager, worker) = ainbox_telegram::manager::Manager::start(setup).await?;
-    let outcome = async {
-        let routes = control.with_manager(manager.clone())?.routes();
-        output(serde_json::json!({"state":"serving","control":binding}))?;
-        axum::serve(listener, routes)
-            .with_graceful_shutdown(async {
-                let _ = tokio::signal::ctrl_c().await;
-            })
-            .await
-            .map_err(|_| Error::Unavailable)
-    }
-    .await;
-    let stopped = manager.shutdown().await;
-    let joined = worker.await.map_err(|_| Error::Unavailable)?;
-    outcome.and(stopped).and(joined)
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {

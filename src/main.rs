@@ -17,44 +17,12 @@ const USAGE: &str = "Usage: ainbox <server-origin> <session-id>\n\
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
-    #[cfg(not(feature = "legacy-postgres"))]
-    if args.first().is_some_and(|command| command == "all") {
-        eprintln!(
-            "AInbox: all requires the explicit legacy-postgres build feature; no server was contacted"
-        );
+    if args
+        .first()
+        .is_some_and(|command| matches!(command.as_str(), "all" | "serve" | "key"))
+    {
+        eprintln!("AInbox: legacy PostgreSQL commands were removed; no server was contacted");
         return ExitCode::FAILURE;
-    }
-    #[cfg(feature = "legacy-postgres")]
-    if args == ["all"] {
-        let result: Result<(), ainbox::service::ServiceError> = async {
-            let url = env::var("AINBOX_DATABASE_URL")
-                .map_err(|_| ainbox::service::ServiceError::Unavailable)?;
-            let origin = env::var("AINBOX_LOCAL_URL")
-                .map_err(|_| ainbox::service::ServiceError::Unavailable)?;
-            let r = ainbox::postgres::PostgresInbox::connect(&url).await?;
-            let (g, mut s) = r.telegram_settings().await?;
-            if s.connection
-                .as_ref()
-                .and_then(|c| c.recipient.as_ref())
-                .is_none()
-            {
-                return Err(ainbox::service::ServiceError::Unavailable);
-            }
-            s.watch = Some(ainbox::telegram::Watch {
-                all: true,
-                sessions: vec![],
-                origin,
-            });
-            s.cutoff = r.cutoff().await?;
-            s.enabled = true;
-            r.save_telegram_settings(g, &s).await
-        }
-        .await;
-        return if result.is_ok() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
     }
     if args.first().is_some_and(|arg| arg == "admin") {
         let result = match args.as_slice() {
@@ -87,12 +55,10 @@ async fn main() -> ExitCode {
         println!("{USAGE}\n\n{}", ainbox::service::cli::USAGE);
         return ExitCode::SUCCESS;
     }
-    if args.first().is_some_and(|command| {
-        matches!(
-            command.as_str(),
-            "serve" | "serve-core" | "key" | "link-telegram-control"
-        )
-    }) {
+    if args
+        .first()
+        .is_some_and(|command| matches!(command.as_str(), "serve-core" | "link-telegram-control"))
+    {
         return ainbox::service::cli::run(&args).await;
     }
     let (mode, server, session_id) = match args.as_slice() {

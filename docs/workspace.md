@@ -7,6 +7,50 @@
 Рабочий `/admin/auth/status` доступен; существующий аккаунт сохранён. Описанные ниже
 grant, cookie и helper — исторические пути прежних сборок, не fallback новой авторизации.
 
+## Контекст обращений (R047)
+
+Согласованное additive расширение `GET /admin/inbox` сохраняет старые URI,
+ID/пагинацию и owner authorization. Optional поля: `sourceId`, `sessionTitle`,
+`projectId`, `executionId`, `messageId`, `requestId`, `questionFields`. Они берутся
+из уже сохранённой source-neutral публикации; проект/сессия не выбираются по
+последней активности. `projectId` — идентификатор, не выдуманное имя проекта.
+
+Карточка показывает источник с ID регистрации и контекст сессии/проекта. В деталях
+сохраняются полный текст, адресные IDs и read timestamp; для typed question —
+title/description/required/type, label+description вариантов и признак своего
+текстового варианта. Внутренние field keys/option values, credentials и callback
+URL не передаются. Отсутствующие metadata старых записей не угадываются.
+Typed question/completion различаются по явным сохранённым маркерам, не по title.
+
+`questionFields` — read-only представление, не форма ответа и не action grant.
+Просмотр/открытие details/переходы по меню не отмечают прочтение и не применяют
+действие. Подготовленный R054 реализован и проверен, но не установлен: явный
+успешный read убирает запись из общего active feed и запускает Telegram cleanup,
+не закрывая source question. При failed/delayed acknowledgement строка остаётся;
+history сохраняет полный контекст и pending question. GET/open не выставляют read.
+Независимая проверка свежего Angular, реального disposable Rust/SQLite и видимого
+Chrome: `artifacts/explicit-read/tester-20261225-a/REPORT.md`. Ниже описаны
+исторические проверки прежних срезов, не статус установки R054.
+
+Backend8SQLite/2HTTP, свежий Angular и реальная Chrome/runtime проверка прошли,
+как и fmt/Clippy/workspace/build: receipt
+`artifacts/inbox-context/c3f3ce4703d547d8833142768a5d539c/receipt.json`.
+Проверены same-name source context, read-only question fields, отсутствие auto-read/
+actions, common menu/same shell/auth/возврат, explicit read и own core restart.
+Кандидат5FAF81B3…/UI/PDB сохранён, cache7.7GiB очищен. Сохраняется известное Angular
+style-budget warning4.33kB/4kB; budget не повышался.
+Core/UI установлены на рабочий5220 по отдельному согласию владельца:
+`artifacts/inbox-context-update/eb7b4f58c44242858fe89d20548586f2/receipt.json`.
+Core139604/5FAF81B3…, один restart; account/keys/grants/migrations/history/pairing
+preservation и5served UI hashes PASS, adapter/native/plugin/autostart не менялись.
+После restart нужно войти в UI заново. Рабочий login screen проверен в видимом
+Chrome GET-only, adapter active/noerror. Личные карточки после owner login на5220
+не проверялись: их новый контекст доказан actual disposable native runtime выше,
+не обходом входа владельца. Сохраняемый повтор:
+`scripts/verify-inbox-context.ps1 -FormatOwned -PlaywrightModule '<installed-playwright>'`
+под общей invoke-verify блокировкой с уникальным SessionId; `-BackendOnly` проверяет
+только owner HTTP/SQLite projection. Без рабочего Bot/native/model и рабочей БД.
+
 ## Настройка Telegram
 
 В **Каналы связи → Настроить Telegram** находятся этапы **Бот → Личный чат →

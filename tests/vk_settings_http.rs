@@ -1,6 +1,6 @@
 //! Real LocalAdmin/settings HTTP workflow + VK protocol fixture. No DB, credentials, real VK or model calls.
 use ainbox::{
-    secrets::SecretStore,
+    secrets::{SecretStore, SecretStoreError},
     service::{
         ServiceError,
         admin::{LocalAdmin, now},
@@ -50,14 +50,14 @@ fn vk_agent_contract_is_available_without_promising_delivery_or_secret_workaroun
 #[derive(Clone, Default)]
 struct Secrets(Arc<Mutex<HashMap<String, String>>>);
 impl SecretStore for Secrets {
-    fn get(&self, n: &str) -> Result<Option<String>, ServiceError> {
+    fn get(&self, n: &str) -> Result<Option<String>, SecretStoreError> {
         Ok(self.0.lock().unwrap().get(n).cloned())
     }
-    fn set(&self, n: &str, v: &str) -> Result<(), ServiceError> {
+    fn set(&self, n: &str, v: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().insert(n.into(), v.into());
         Ok(())
     }
-    fn delete(&self, n: &str) -> Result<(), ServiceError> {
+    fn delete(&self, n: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().remove(n);
         Ok(())
     }

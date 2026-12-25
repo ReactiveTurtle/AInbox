@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, normalize } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeQuestion, QuestionMappingError } from "./question-normalizer.mjs";
+import { validProjectContext } from "./project-context.mjs";
 
 export const QUESTION_EVENT_TYPES = Object.freeze(["form.created", "form.replied", "form.cancelled"]);
 const types = new Set(QUESTION_EVENT_TYPES);
@@ -21,11 +22,11 @@ export class QuestionBridgeError extends Error {
 const fail = code => { throw new QuestionBridgeError(code); };
 
 export function createQuestionBridge({ connectionKey, location, storage, stateKey, getSession, getForm,
-  nativeVersion = "2.2.7" }) {
+  nativeVersion = "2.2.7", getProjectContext = async () => undefined }) {
   if (typeof connectionKey !== "string" || !connectionKey || !isAbsolute(location?.directory ?? "") ||
       typeof stateKey !== "string" || !stateKey || typeof storage?.get !== "function" ||
       typeof storage?.set !== "function" || typeof getSession !== "function" || typeof getForm !== "function" ||
-      nativeVersion !== "2.2.7") throw new TypeError("Invalid AInbox question source configuration");
+      nativeVersion !== "2.2.7" || typeof getProjectContext !== "function") throw new TypeError("Invalid AInbox question source configuration");
   const directory = normalize(location.directory), workspaceID = location.workspaceID ?? null;
   const projectID = location.project?.id;
   if (projectID !== undefined && (typeof projectID !== "string" || !projectID || projectID.length > 200 || /\p{Cc}/u.test(projectID))) {
@@ -39,12 +40,15 @@ export function createQuestionBridge({ connectionKey, location, storage, stateKe
   const initial = () => ({ version: 1, binding, questions: {}, outbox: [] });
   let lock = Promise.resolve(), resolving, flushing;
 
-  function active(form) {
+  function active(form, sessionTitle, projectContext) {
     const projection = normalizeQuestion(form, nativeVersion);
     return { externalId: externalID(form.sessionID, form.id), state: "active", title: projection.title,
       message: "OpenCode ожидает ответ на вопрос.",
       sourceRef: { ...(projectID === undefined ? {} : { projectId: projectID }), ...projection.sourceRef },
-      question: projection.question };
+      question: projection.question,
+      ...(projectID !== undefined && validProjectContext(projectContext) ? { projectContext: structuredClone(projectContext) } : {}),
+      ...(typeof sessionTitle === "string" && sessionTitle.trim() && [...sessionTitle].length <= 240 && !/\p{Cc}/u.test(sessionTitle)
+        ? { sessionTitle } : {}) };
   }
   function validSavedActive(event, record) {
     try {
@@ -57,7 +61,7 @@ export function createQuestionBridge({ connectionKey, location, storage, stateKe
         return { ...data, type: type === "multipleChoice" ? "multiselect" : "string",
           ...(type === "text" ? {} : { custom: allowCustom }) };
       });
-      const expected = active({ id: record.formID, sessionID: record.sessionID, title: event.title, fields });
+      const expected = active({ id: record.formID, sessionID: record.sessionID, title: event.title, fields }, event.sessionTitle, event.projectContext);
       return isDeepStrictEqual(expected, event);
     } catch { return false; }
   }
@@ -113,7 +117,7 @@ export function createQuestionBridge({ connectionKey, location, storage, stateKe
     try {
       const info = await getSession({ sessionID });
       return info?.id === sessionID && typeof info.projectID === "string" && info.projectID.length > 0 &&
-        (projectID === undefined || info.projectID === projectID) && scoped(info.location);
+        (projectID === undefined || info.projectID === projectID) && scoped(info.location) ? info : null;
     } catch { return false; }
   }
   async function track(sessionID, formID, terminal = null) {
@@ -136,12 +140,21 @@ export function createQuestionBridge({ connectionKey, location, storage, stateKe
     if (!before || before.terminal !== null) return { confirmed: true };
     let event, terminal, diagnostic;
     try {
-      if (!await inScope(before.sessionID)) throw new Error("scope");
+      const session = await inScope(before.sessionID);
+      if (!session) throw new Error("scope");
       const form = await getForm({ sessionID: before.sessionID, formID: before.formID });
       if (form?.id !== before.formID || form.sessionID !== before.sessionID || !object(form.state)) throw new Error("address");
       if (form.state.status === "answered") terminal = "answeredElsewhere";
       else if (form.state.status === "cancelled") terminal = "sourceClosed";
-      else if (form.state.status === "pending") event = active(form);
+      // Capture the verified title once. Renames and upgrades must not mutate
+      // an already immutable event, including an old event with no title.
+      else if (form.state.status === "pending") {
+        let projectContext = before.event?.projectContext;
+        if (!before.event) {
+          try { projectContext = await getProjectContext(); } catch { /* Decoration cannot block questions. */ }
+        }
+        event = active(form, before.event ? before.event.sessionTitle : session.title, projectContext);
+      }
       else throw new Error("state");
     } catch (error) {
       diagnostic = error instanceof QuestionMappingError && diagnostics.has(error.code) ? error.code : "native_question_unavailable";
@@ -228,6 +241,14 @@ export function createQuestionBridge({ connectionKey, location, storage, stateKe
       if (typeof publish !== "function") throw new TypeError("AInbox event publisher is required");
       if (!flushing) flushing = drain(publish).finally(() => { flushing = undefined; });
       return flushing;
+    },
+    currentQuestion(frame) {
+      return read(state => {
+        const record = state.questions[frame?.externalId];
+        if (!record?.event || record.terminal !== null || record.diagnostic === "core_question_obsolete" ||
+            !isDeepStrictEqual(frame.sourceRef, record.event.sourceRef)) return null;
+        return structuredClone(record.event);
+      });
     },
     status() { return read(state => ({ knownQuestions: Object.keys(state.questions).length,
       pendingReads: Object.values(state.questions).filter(record => record.needsRefresh && record.terminal === null).length,

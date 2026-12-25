@@ -181,9 +181,9 @@ try {
         assert.equal(req.headers.authorization, `Bearer ${token}`);
         reads++;
         send(200, { id: 1, includeChildSessions:false, enabledSinceMillis:null });
-      } else if (req.method === "GET" && req.url === "/v1/producers/current/completion-policy") {
+      } else if (req.method === "GET" && req.url === "/v1/producers/current") {
         assert.equal(req.headers.authorization, `Bearer ${token}`);
-        send(200,{enabled:true,revision:0,enabledSinceMillis:0});
+        send(200,{id:1});
       } else if (req.method === "PUT" && req.url === "/v1/producers/current/action-connection") {
         assert.equal(req.headers.authorization, `Bearer ${token}`);
         let body="";for await(const chunk of req)body+=chunk;
@@ -241,7 +241,13 @@ try {
   const watch=(await request("/api/rpc/ainbox.watch/getWatch","POST",{input:{sessionID:ownSession}})).output;
   assert.equal(watch.sessionID,ownSession);assert.equal(watch.mode,"inherit");assert.equal(watch.enabled,true);
   result.watch={mode:watch.mode,enabled:watch.enabled};
-  checks.push("real source getWatch for own native empty session confirms inherited global ON without model calls");
+   checks.push("real source getWatch for own native empty session confirms inherited global ON without model calls");
+   const rpc=async(method,input)=>(await request(`/api/rpc/ainbox.watch/${method}`,"POST",{input:{sessionID:ownSession,...input}})).output;
+   const global=await rpc("getGlobalWatch");assert.equal(global.enabled,true);
+   const changed=await rpc("setGlobalWatch",{enabled:false,expectedRevision:global.revision});
+   assert.equal(changed.enabled,false);assert.equal((await rpc("getWatch")).enabled,false);
+   const explicit=await rpc("setWatchMode",{mode:"on",expectedRevision:watch.revision});assert.equal(explicit.enabled,true);
+   checks.push("actual native RPC persists plugin global OFF, inherited session follows, explicit session ON overrides without AInbox policy API");
 
   stage = "reload-reuse";
   const previous = reads;
@@ -260,6 +266,9 @@ try {
   await until(() => reads > beforeRestart, "No authenticated reuse after restart");
   assert.equal(posts, 1); assert.equal(fixtureFailure, false);
   checks.push("fresh OpenCode process reuses durable plugin identity and native keyring token");
+  assert.equal((await rpc("getGlobalWatch")).enabled,false);
+  assert.equal((await rpc("getWatch")).mode,"on");
+  checks.push("plugin-owned global OFF and session override survive own native host restart");
 
   stage = "unload";
   options.enabled = false;

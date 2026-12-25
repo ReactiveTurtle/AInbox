@@ -12,6 +12,11 @@ const errors = { unavailable: object({ sessionID }), conflict: object({ sessionI
 export const watchContract = {
   id: "ainbox.watch",
   methods: {
+    getGlobalWatch: { input: object({ sessionID }), output: object({ sessionID, enabled: { type: "boolean" }, revision,
+      enabledSinceMillis: { anyOf: [{ type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, { type: "null" }] } }), errors },
+    setGlobalWatch: { input: object({ sessionID, enabled: { type: "boolean" }, expectedRevision: revision }),
+      output: object({ sessionID, enabled: { type: "boolean" }, revision,
+        enabledSinceMillis: { anyOf: [{ type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, { type: "null" }] } }), errors },
     getWatch: { input: object({ sessionID }), output, errors },
     setWatch: { input: object({ sessionID, enabled: { type: "boolean" }, expectedRevision: revision }), output, errors },
     setWatchMode: { input: object({ sessionID, mode, expectedRevision: revision }), output, errors },

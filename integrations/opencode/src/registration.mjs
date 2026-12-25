@@ -100,6 +100,19 @@ export function createRegistration({ coreBaseUrl, name, apiBaseUrl, storage, sta
     await storage.set(stateKey, { coreBaseUrl: base, status: "registered", id: info.id });
     return { id: info.id, token: info.token };
   }
+  async function current({ signal, policy = false } = {}) {
+    const state = await storage.get(stateKey);
+    if (state?.status === "revoked") throw new RegistrationError("revoked");
+    if (state?.coreBaseUrl !== base || state.status !== "registered" || !Number.isSafeInteger(state.id) || state.id <= 0) throw new RegistrationError("connection_state_mismatch");
+    const token = await secrets.read();
+    if (typeof token !== "string" || !/^ainbox_[a-f0-9]{64}$/.test(token)) throw new RegistrationError("credential_missing");
+    const response = await call(policy ? "v1/integrations/current" : "v1/producers/current", { signal, headers: { authorization: `Bearer ${token}` } });
+    if (response.status === 401) throw new RegistrationError("revoked");
+    if (response.status !== 200) throw new RegistrationError("unavailable");
+    const info = await json(response);
+    if (info.id !== state.id) throw new RegistrationError("identity_mismatch");
+    return info;
+  }
   return Object.freeze({
     async connectActions({ routeKey, token, signal }) {
       if (!/^[a-f0-9]{64}$/.test(routeKey ?? "") || !/^[a-f0-9]{64}$/.test(token ?? "")) throw new TypeError("Invalid callback binding");
@@ -111,33 +124,10 @@ export function createRegistration({ coreBaseUrl, name, apiBaseUrl, storage, sta
       if (response.status === 409) throw new RegistrationError("callback_conflict");
       if (response.status !== 204) throw new RegistrationError("callback_unavailable");
     },
-    // Read only: never enroll, refresh identity, mutate state, or cache permission.
-    async getCompletionPolicy({ signal } = {}) {
-      const state = await storage.get(stateKey);
-      if (state?.status === "revoked") throw new RegistrationError("revoked");
-      if (state?.coreBaseUrl !== base || state.status !== "registered" || !Number.isSafeInteger(state.id) || state.id <= 0) throw new RegistrationError("connection_state_mismatch");
-      const token = await secrets.read();
-      if (typeof token !== "string" || !/^ainbox_[a-f0-9]{64}$/.test(token)) throw new RegistrationError("credential_missing");
-      const response = await call("v1/producers/current/completion-policy", { signal, headers: { authorization: `Bearer ${token}` } });
-      if (response.status === 401) throw new RegistrationError("revoked");
-      if (response.status !== 200) throw new RegistrationError("unavailable");
-      const policy = await json(response);
-      if (typeof policy.enabled !== "boolean" || !Number.isSafeInteger(policy.revision) || policy.revision < 0 ||
-          !(policy.enabled ? Number.isSafeInteger(policy.enabledSinceMillis) && policy.enabledSinceMillis >= 0 : policy.enabledSinceMillis === null)) throw new RegistrationError("invalid_policy");
-      return { enabled: policy.enabled, revision: policy.revision, enabledSinceMillis: policy.enabledSinceMillis };
-    },
+    // Read only: registration validity is separate from the plugin-owned default.
+    async checkCurrent(options) { await current(options); },
     async getPolicy({ signal } = {}) {
-      const state = await storage.get(stateKey);
-      if (state?.status === "revoked") throw new RegistrationError("revoked");
-      if (state?.coreBaseUrl !== base || state.status !== "registered" ||
-          !Number.isSafeInteger(state.id) || state.id <= 0) throw new RegistrationError("connection_state_mismatch");
-      const token = await secrets.read();
-      if (typeof token !== "string" || !/^ainbox_[a-f0-9]{64}$/.test(token)) throw new RegistrationError("credential_missing");
-      const response = await call("v1/integrations/current", { signal, headers: { authorization: `Bearer ${token}` } });
-      if (response.status === 401) throw new RegistrationError("revoked");
-      if (response.status !== 200) throw new RegistrationError("unavailable");
-      const info = await json(response);
-      if (info.id !== state.id) throw new RegistrationError("identity_mismatch");
+      const info = await current({ signal, policy: true });
       if (!((info.includeChildSessions === false && info.enabledSinceMillis === null) ||
           (info.includeChildSessions === true && Number.isSafeInteger(info.enabledSinceMillis) && info.enabledSinceMillis > 0))) {
         throw new RegistrationError("invalid_policy");

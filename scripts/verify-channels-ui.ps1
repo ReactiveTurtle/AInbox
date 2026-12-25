@@ -32,7 +32,7 @@ function Phase([string]$name,[scriptblock]$action){
 }
 Push-Location $root
 try{
-    Phase format {& ./web/node_modules/.bin/prettier.cmd --write web/src/app/app.ts web/src/app/app.html web/src/app/telegram-settings.ts web/src/app/telegram-settings.html}
+    Phase format {& ./web/node_modules/.bin/prettier.cmd --write web/src/app/app.ts web/src/app/app.html}
     Phase formatCheck {npm.cmd --prefix web run format:check}
     foreach($file in @('scripts/check-local-access.cjs','scripts/check-workspace-ui.cjs','scripts/check-consumer-access.cjs','scripts/check-favicon.cjs','scripts/check-core-ui-runtime.cjs','scripts/check-sqlite-inbox-deployed.cjs')){
         node --check $file

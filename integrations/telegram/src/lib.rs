@@ -1,20 +1,29 @@
 //! External Consumer delivery engine. No dependency on AInbox internals or its database.
 //! Setup must supply its own credentials and an explicitly confirmed private recipient.
 pub mod control;
+mod entry;
 mod http;
+pub mod hub;
 mod journal;
 pub mod manager;
+mod presentation;
+mod questions;
+mod relay;
 mod replies;
 pub mod runner;
 pub mod secrets;
+pub mod server;
 pub mod setup;
 
 use std::path::Path;
 
+#[cfg(test)]
+use entry::split;
+use entry::{Entry, ItemState, Page};
 pub use http::{Bot, Consumer};
 use journal::Journal;
 pub use journal::test_delivery::{TestOutcome, TestReceipt};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,127 +53,6 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
-
-#[derive(Deserialize, Serialize)]
-struct Source {
-    id: i64,
-    name: String,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Entry {
-    id: i64,
-    source: Source,
-    title: String,
-    message: String,
-    source_ref: Option<serde_json::Value>,
-    created_at_millis: i64,
-    state: ItemState,
-    #[serde(default)]
-    question: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    completion: Option<Completion>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    session_title: Option<String>,
-    #[serde(default)]
-    available_actions: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct Completion {}
-
-impl<'de> Deserialize<'de> for Completion {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let fields =
-            std::collections::BTreeMap::<String, serde::de::IgnoredAny>::deserialize(deserializer)?;
-        if fields.is_empty() {
-            Ok(Self {})
-        } else {
-            Err(serde::de::Error::custom(
-                "completion must be an empty object",
-            ))
-        }
-    }
-}
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-enum ItemState {
-    Active,
-    Inactive,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Page {
-    items: Vec<Entry>,
-    next_after: Option<i64>,
-}
-
-impl Entry {
-    fn informational(&self) -> bool {
-        self.question.is_none()
-            && self
-                .source_ref
-                .as_ref()
-                .and_then(|v| v.get("requestId"))
-                .is_none_or(serde_json::Value::is_null)
-    }
-    fn content(&self) -> String {
-        // Read state, grants and source display-name changes are not immutable content.
-        if self.completion.is_none() && self.session_title.is_none() {
-            // Preserve the exact pre-upgrade journal identity of existing entries.
-            serde_json::json!([self.source.id, self.title, self.message, self.source_ref])
-                .to_string()
-        } else {
-            serde_json::json!([self.source.id, self.title, self.message, self.source_ref,
-                {"completion":self.completion,"sessionTitle":self.session_title}])
-            .to_string()
-        }
-    }
-    fn parts(&self) -> Vec<String> {
-        let session = self
-            .source_ref
-            .as_ref()
-            .and_then(|v| v.get("sessionId"))
-            .and_then(serde_json::Value::as_str);
-        let heading = if self.completion.is_some() {
-            "✅ Выполнение завершено"
-        } else {
-            &self.title
-        };
-        let mut text = heading.to_owned();
-        if let Some(title) = &self.session_title {
-            text.push_str(&format!("\n💬 {title}"));
-        }
-        text.push_str(&format!(
-            "\nИсточник: {} (#{}), AInbox #{}",
-            self.source.name, self.source.id, self.id
-        ));
-        if let Some(session) = session {
-            text.push_str(&format!("\nСессия: {session}"));
-        }
-        text.push_str("\n\n");
-        text.push_str(&self.message);
-        split(&text)
-    }
-}
-
-fn split(text: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut length = 0;
-    for ch in text.chars() {
-        if length + ch.len_utf16() > 4000 {
-            parts.push(std::mem::take(&mut current));
-            length = 0;
-        }
-        current.push(ch);
-        length += ch.len_utf16();
-    }
-    if !current.is_empty() {
-        parts.push(current);
-    }
-    parts
-}
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -229,14 +117,13 @@ impl Adapter {
         if confirmed_user_id <= 0 || chat_id != confirmed_user_id {
             return Err(Error::Configuration);
         }
-        let binding = serde_json::json!([
+        let binding = adapter_binding(
             consumer.origin(),
             consumer.id(),
             bot.id(),
-            confirmed_user_id,
-            chat_id
-        ])
-        .to_string();
+            chat_id,
+            bot.hub_binding(),
+        );
         let journal = Journal::open(path, binding).await?;
         Ok(Self {
             consumer,
@@ -286,7 +173,12 @@ impl Adapter {
             }
             let result = self
                 .bot
-                .retire(self.chat_id, part.message_id.ok_or(Error::Storage)?, stop)
+                .retire(
+                    self.chat_id,
+                    part.message_id.ok_or(Error::Storage)?,
+                    part.read,
+                    stop,
+                )
                 .await;
             if let Err(Error::RateLimited(seconds)) = result {
                 report.retry_at_millis = Some(self.journal.defer_bot(seconds, None).await?);
@@ -300,6 +192,46 @@ impl Adapter {
             report.cleaned_parts += 1;
         }
         Ok(true)
+    }
+
+    /// Persist the confirmed snapshot before retiring its delivery in this same pass.
+    async fn observe_snapshot_entry(
+        &self,
+        entry: &Entry,
+        bot_ready: bool,
+        report: &mut TickReport,
+        stop: Option<&tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<bool, Error> {
+        self.journal.observe(entry).await?;
+        if bot_ready && (entry.state == ItemState::Inactive || entry.read_at_millis.is_some()) {
+            self.cleanup(report, stop).await
+        } else {
+            Ok(bot_ready)
+        }
+    }
+
+    /// Input preflight can confirm read after the snapshot scan: finish its cleanup in this pass.
+    async fn finish_reply_pass(
+        &self,
+        report: &mut TickReport,
+        stop: Option<&tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<bool, Error> {
+        self.process_replies(stop).await?;
+        self.cleanup_question_messages(stop).await?;
+        if self.journal.deadlines().await?.1 <= now_millis()? {
+            self.sync_question_views(stop).await?;
+        }
+        // Earlier reply/temporary-message/view calls may have changed stop or flood state.
+        if stopping(stop) {
+            report.stopped = true;
+            return Ok(false);
+        }
+        let (_, bot_until) = self.journal.deadlines().await?;
+        if bot_until > now_millis()? {
+            report.retry_at_millis = Some(bot_until);
+            return Ok(false);
+        }
+        self.cleanup(report, stop).await
     }
 
     /// A complete snapshot pass, not an append-only cursor. Absence/errors never mean obsolete.
@@ -334,6 +266,10 @@ impl Adapter {
         }
         // Confirmed cleanup survives a later core outage/revoke; it uses only the owned Bot mapping.
         if bot_ready {
+            self.cleanup_question_messages(stop).await?;
+            bot_ready = self.journal.deadlines().await?.1 <= now_millis()?;
+        }
+        if bot_ready {
             bot_ready = self.cleanup(&mut report, stop).await?;
         }
         if stopping(stop) {
@@ -342,17 +278,23 @@ impl Adapter {
         }
         self.consumer.verify_identity().await?;
         let mut after = 0;
+        let mut cleanup_due = self.journal.next_question_message_deadline().await?;
         loop {
             if stopping(stop) {
                 report.stopped = true;
                 return Ok(report);
             }
+            let now = now_millis()?;
+            if bot_ready && cleanup_due.is_some_and(|deadline| deadline <= now) {
+                self.cleanup_question_messages(stop).await?;
+                bot_ready = self.journal.deadlines().await?.1 <= now_millis()?;
+                cleanup_due = self.journal.next_question_message_deadline().await?;
+            }
             let page = self.consumer.page(after).await?;
             for entry in &page.items {
-                self.journal.observe(entry).await?;
-                if bot_ready && entry.state == ItemState::Inactive {
-                    bot_ready = self.cleanup(&mut report, stop).await?;
-                }
+                bot_ready = self
+                    .observe_snapshot_entry(entry, bot_ready, &mut report, stop)
+                    .await?;
             }
             match page.next_after {
                 Some(next) => after = next,
@@ -364,14 +306,17 @@ impl Adapter {
             return Ok(report);
         }
         if bot_ready {
-            self.process_replies(stop).await?;
+            bot_ready = self.finish_reply_pass(&mut report, stop).await?;
+        }
+        if report.stopped {
+            return Ok(report);
         }
         let (send_until, bot_until) = self.journal.deadlines().await?;
         if !bot_ready || send_until.max(bot_until) > now_millis()? {
             report.retry_at_millis = Some(send_until.max(bot_until));
             return Ok(report);
         }
-        for part in self.journal.pending().await? {
+        for mut part in self.journal.pending().await? {
             if stopping(stop) {
                 report.stopped = true;
                 return Ok(report);
@@ -382,6 +327,15 @@ impl Adapter {
                 continue;
             };
             self.journal.observe(entry).await?;
+            if let Some(view) = self
+                .journal
+                .question_view(part.entry_id, part.ordinal)
+                .await?
+            {
+                part.text = view.text;
+                part.markup = Some(view.markup);
+                part.view_key = Some(view.key);
+            }
             bot_ready = self.cleanup(&mut report, stop).await?;
             if stopping(stop) {
                 report.stopped = true;
@@ -406,11 +360,18 @@ impl Adapter {
                 return Ok(report);
             }
             // Persist sending before starting HTTP. No hidden reqwest retries.
-            match self.bot.send(self.chat_id, &part.text).await {
+            match self
+                .bot
+                .send_markup(self.chat_id, &part.text, part.markup.as_ref())
+                .await
+            {
                 http::SendResult::Sent(message_id) => {
                     self.journal
                         .sent(part.entry_id, part.ordinal, message_id)
                         .await?;
+                    if let Some(key) = part.view_key {
+                        self.journal.question_rendered(part.entry_id, key).await?;
+                    }
                     report.sent_parts += 1;
                 }
                 http::SendResult::Unknown => {
@@ -460,9 +421,27 @@ impl Adapter {
     }
 }
 
+pub(crate) fn adapter_binding(
+    origin: &str,
+    consumer: i64,
+    bot: i64,
+    user: i64,
+    hub: Option<(&str, &str)>,
+) -> String {
+    let mut binding = serde_json::json!([origin, consumer, bot, user, user]);
+    if let Some((origin, device)) = hub {
+        binding
+            .as_array_mut()
+            .expect("binding array")
+            .push(serde_json::json!({"hub":origin,"deviceId":device}));
+    }
+    binding.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entry::Completion;
     #[test]
     fn completion_marker_requires_exactly_an_empty_json_object() {
         assert!(serde_json::from_str::<Completion>("{}").is_ok());

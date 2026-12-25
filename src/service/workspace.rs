@@ -10,6 +10,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    integrations::questions::QuestionField,
     secrets::SecretStore,
     service::{ServiceError, admin::LocalAdmin},
 };
@@ -27,6 +28,112 @@ pub struct WorkspaceEntry {
     pub created_at_millis: Option<i64>,
     #[serde(default)]
     pub read_at_millis: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub question_fields: Vec<WorkspaceQuestionField>,
+}
+
+/// Read-only presentation: no field keys, option values, answers or action credentials.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceQuestionField {
+    #[serde(rename = "type")]
+    pub kind: WorkspaceFieldKind,
+    pub title: String,
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<WorkspaceQuestionOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_custom: Option<bool>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspaceFieldKind {
+    Text,
+    SingleChoice,
+    MultipleChoice,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WorkspaceQuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+impl From<QuestionField> for WorkspaceQuestionField {
+    fn from(field: QuestionField) -> Self {
+        let (kind, title, required, description, options, allow_custom) = match field {
+            QuestionField::Text {
+                title,
+                required,
+                description,
+                ..
+            } => (
+                WorkspaceFieldKind::Text,
+                title,
+                required,
+                description,
+                Vec::new(),
+                None,
+            ),
+            QuestionField::SingleChoice {
+                title,
+                required,
+                description,
+                options,
+                allow_custom,
+                ..
+            } => (
+                WorkspaceFieldKind::SingleChoice,
+                title,
+                required,
+                description,
+                options,
+                Some(allow_custom),
+            ),
+            QuestionField::MultipleChoice {
+                title,
+                required,
+                description,
+                options,
+                allow_custom,
+                ..
+            } => (
+                WorkspaceFieldKind::MultipleChoice,
+                title,
+                required,
+                description,
+                options,
+                Some(allow_custom),
+            ),
+        };
+        Self {
+            kind,
+            title,
+            required,
+            description,
+            options: options
+                .into_iter()
+                .map(|option| WorkspaceQuestionOption {
+                    label: option.label,
+                    description: option.description,
+                })
+                .collect(),
+            allow_custom,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]

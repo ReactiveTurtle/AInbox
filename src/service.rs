@@ -14,8 +14,6 @@ pub mod action_dispatch;
 pub mod admin;
 mod choices;
 pub mod cli;
-#[cfg(feature = "legacy-postgres")]
-pub mod completion_replies;
 pub mod consumer_admin;
 pub mod consumers;
 pub mod core;
@@ -23,15 +21,9 @@ pub mod http;
 pub mod integration_admin;
 pub mod integrations;
 pub mod logging;
-#[cfg(feature = "legacy-postgres")]
-pub mod monitor;
-#[cfg(feature = "legacy-postgres")]
-pub mod native_permissions;
 pub mod owner_accounts;
 pub mod owner_auth;
 pub mod producer_actions;
-#[cfg(feature = "legacy-postgres")]
-pub mod telegram;
 pub mod telegram_control;
 mod text_requests;
 pub mod vk;
@@ -46,6 +38,14 @@ pub enum ServiceError {
     ChoiceConflict,
     NotFound,
     Unavailable,
+}
+
+impl From<ainbox_application::secrets::SecretStoreError> for ServiceError {
+    fn from(error: ainbox_application::secrets::SecretStoreError) -> Self {
+        match error {
+            ainbox_application::secrets::SecretStoreError::Unavailable => Self::Unavailable,
+        }
+    }
 }
 
 pub trait InboxRepository: Send + Sync {
@@ -170,12 +170,8 @@ impl<R: InboxRepository> InboxService<R> {
     }
 
     pub async fn authenticate(&self, token: &str) -> Result<Consumer, ServiceError> {
-        if token.len() != 71
-            || !token.starts_with("ainbox_")
-            || !token.as_bytes()[7..].iter().all(u8::is_ascii_hexdigit)
-        {
-            return Err(ServiceError::Unauthorized);
-        }
+        ainbox_domain::producers::ProducerCredential::parse(token)
+            .map_err(|_| ServiceError::Unauthorized)?;
         self.repository
             .consumer(&token_hash(token))
             .await?

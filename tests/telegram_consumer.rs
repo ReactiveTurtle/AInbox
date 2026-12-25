@@ -34,10 +34,26 @@ mod control_bridge;
 mod control_management;
 #[path = "support/telegram_control_provisioning.rs"]
 mod control_provisioning;
+#[path = "support/telegram_fixture_time.rs"]
+mod fixture_time;
 #[path = "support/telegram_management.rs"]
 mod management;
 #[path = "support/minimum_reply.rs"]
 mod minimum_reply;
+#[path = "support/telegram_multi_device.rs"]
+mod multi_device;
+#[path = "support/telegram_project_context.rs"]
+mod project_context;
+#[path = "support/telegram_question_fixture.rs"]
+mod question_fixture;
+#[path = "support/telegram_questions.rs"]
+mod question_flow;
+#[path = "support/telegram_read_claim.rs"]
+mod read_claim;
+#[path = "support/telegram_read_dismissal.rs"]
+mod read_dismissal;
+use fixture_time::expire_fixture_deadlines;
+use read_dismissal::{fixture_remove_v4_reply_assets, fixture_remove_v5_question_assets};
 #[path = "support/telegram_test_delivery.rs"]
 mod test_delivery;
 #[derive(Default)]
@@ -58,12 +74,39 @@ struct BotState {
     send_times: Vec<std::time::Instant>,
     stop_on_send: Option<tokio::sync::watch::Sender<bool>>,
     stop_on_delete: Option<tokio::sync::watch::Sender<bool>>,
+    identity_failure_once: Option<StatusCode>,
+    send_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 async fn bot_call(
     State(state): State<Arc<Mutex<BotState>>>,
     Path(method): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let gate = if method == "sendMessage" {
+        state.lock().unwrap().send_gate.take()
+    } else {
+        None
+    };
+    if let Some((started, release)) = gate {
+        started.notify_one();
+        release.notified().await;
+    }
+    let identity_failure = {
+        let mut state = state.lock().unwrap();
+        if method == "getMe" {
+            state.identity_failure_once.take()
+        } else {
+            None
+        }
+    };
+    if let Some(status) = identity_failure {
+        state.lock().unwrap().calls.push((method, body));
+        return (
+            status,
+            Json(json!({"ok":false,"error_code":status.as_u16()})),
+        )
+            .into_response();
+    }
     let (
         unknown,
         rejected,
@@ -157,6 +200,7 @@ async fn bot_call(
         "deleteMessage" => json!(true),
         "editMessageText" if edit_fails => return (StatusCode::BAD_GATEWAY,Json(json!({"ok":false,"error_code":502}))).into_response(),
         "editMessageText" => json!({"message_id":body["message_id"]}),
+        "answerCallbackQuery" => json!(true),
         _ => panic!("Unexpected Bot method {method}"),
     };
     Json(json!({"ok":true,"result":result})).into_response()
@@ -349,29 +393,6 @@ async fn drain_parts(adapter: &mut Adapter) -> usize {
     panic!("Fixture delivery did not drain within its bounded pass budget");
 }
 
-fn expire_fixture_deadlines(f: &Fixture) {
-    let db = rusqlite::Connection::open(&f.path).unwrap();
-    db.execute(
-        "UPDATE adapter SET bot_not_before_millis=0,send_not_before_millis=0",
-        [],
-    )
-    .unwrap();
-}
-
-/// Build an authentic pre-reply fixture, not a v4 file with only user_version lowered.
-fn fixture_remove_v4_reply_assets(db: &rusqlite::Connection) {
-    db.execute_batch(
-        "DROP TABLE reply_actions;
-        ALTER TABLE items DROP COLUMN reply_allowed;
-        ALTER TABLE adapter DROP COLUMN last_reply_update;
-        ALTER TABLE adapter DROP COLUMN replies_since;
-        ALTER TABLE adapter DROP COLUMN reply_offset;
-        ALTER TABLE adapter DROP COLUMN replies_enabled;
-        PRAGMA user_version=3;",
-    )
-    .unwrap();
-}
-
 #[tokio::test]
 async fn explicit_completion_renders_check_and_session_title_without_changing_legacy_delivery() {
     let f = Fixture::new().await;
@@ -518,10 +539,10 @@ async fn full_http_delivery_is_durable_independent_and_preserves_long_text() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    assert_eq!(adapter.tick().await.unwrap().sent_parts, 0);
+    let read_cleanup = adapter.tick().await.unwrap().cleaned_parts;
     assert!(
-        f.calls("deleteMessage").is_empty(),
-        "A shared read receipt is not obsolescence"
+        read_cleanup > 1,
+        "Shared read retires delivery without source obsolescence"
     );
     adapter.close().await.unwrap();
     let bytes = std::fs::read(&f.path).unwrap();
@@ -534,8 +555,11 @@ async fn full_http_delivery_is_durable_independent_and_preserves_long_text() {
     assert_eq!(f.calls("sendMessage").len(), sends.len());
     f.obsolete("a").await;
     let cleaned = adapter.tick().await.unwrap();
-    assert!(cleaned.cleaned_parts > 1);
-    assert_eq!(f.calls("deleteMessage").len(), cleaned.cleaned_parts);
+    assert_eq!(
+        cleaned.cleaned_parts, 0,
+        "Read cleanup is not replayed for source obsolescence"
+    );
+    assert_eq!(f.calls("deleteMessage").len(), read_cleanup);
     assert_eq!(adapter.status().await.unwrap().sent, 1);
     adapter.close().await.unwrap();
 }
@@ -747,8 +771,16 @@ async fn question_snapshots_are_not_silently_rendered_as_completions() {
     f.event(json!({"externalId":"question","state":"active","title":"Question","message":"Do not flatten",
         "sourceRef":{"sessionId":"ses_a","requestId":"frm_a"},
         "question":{"fields":[{"type":"text","key":"q","title":"Q","required":true}]}})).await;
-    assert_eq!(adapter.tick().await.unwrap().sent_parts, 0);
-    assert!(f.calls("sendMessage").is_empty());
+    assert_eq!(adapter.tick().await.unwrap().sent_parts, 1);
+    let messages = f.calls("sendMessage");
+    assert!(messages[0]["text"].as_str().unwrap().contains("1. Q"));
+    assert!(
+        !messages[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Выполнение завершено")
+    );
+    assert!(messages[0].get("reply_markup").is_none()); // Read-only grant is not answer permission.
     // Another independent Consumer still reads the complete question.
     let other =
         f.db.admin_create_inbox_client(

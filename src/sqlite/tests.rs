@@ -82,7 +82,7 @@ async fn local_file_migration_and_connection_settings_survive_reopen() {
         )
         .await
         .unwrap(),
-        12
+        13
     );
     let p = publisher(&db.connection).await;
     db.connection
@@ -318,7 +318,7 @@ async fn concurrent_initialization_and_newer_migrations_are_not_silently_reset()
         )
         .await
         .unwrap(),
-        12
+        13
     );
     native::execute(&a.connection, "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(999999999999,'Unknown future version',TRUE,X'00',0)", vec![]).await.unwrap();
     a.close().await;
@@ -329,7 +329,7 @@ async fn concurrent_initialization_and_newer_migrations_are_not_silently_reset()
         native::scalar::<i64>(&c, "SELECT count(*) FROM _sqlx_migrations", vec![])
             .await
             .unwrap(),
-        13
+        14
     );
     c.close().await.unwrap();
 }

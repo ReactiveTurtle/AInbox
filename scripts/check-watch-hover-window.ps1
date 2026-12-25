@@ -1,4 +1,4 @@
-param([string]$LaunchScript,[string]$Directory,[Parameter(Mandatory=$true)][string]$Title,[Parameter(Mandatory=$true)][string]$Output,[switch]$Close,[switch]$ManualFocus,[switch]$ObserveOnly,[switch]$ReadOnly,[string]$ExpectedStatusPattern)
+param([string]$LaunchScript,[string]$Directory,[Parameter(Mandatory=$true)][string]$Title,[Parameter(Mandatory=$true)][string]$Output,[switch]$Close,[switch]$ManualFocus,[switch]$ObserveOnly,[switch]$ReadOnly,[switch]$CompletionPopups,[string]$ExpectedStatusPattern)
 $ErrorActionPreference='Stop'
 if(-not $env:BOY_SCOUT_VERIFY_SESSION){throw 'Use invoke-verify.ps1'}
 Add-Type -AssemblyName UIAutomationClient
@@ -17,7 +17,21 @@ public static class HoverWindow {
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr handle,out Rect rect);
- [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+  [DllImport("user32.dll",SetLastError=true)] public static extern uint SendInput(uint count,Input[] inputs,int size);
+  [StructLayout(LayoutKind.Sequential)] public struct Input {public uint type;public InputData data;}
+  [StructLayout(LayoutKind.Explicit)] public struct InputData {
+   [FieldOffset(0)] public MouseInput mouse;
+   [FieldOffset(0)] public KeyInput key;
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct MouseInput {public int x,y;public uint data,flags,time;public UIntPtr extra;}
+  [StructLayout(LayoutKind.Sequential)] public struct KeyInput {public ushort key,scan;public uint flags,time;public UIntPtr extra;}
+  public static bool PressKey(ushort key) {
+   var down=new Input{type=1};down.data.key.key=key;down.data.key.flags=(key==0x26||key==0x28)?1u:0u;
+   var up=down;up.data.key.flags|=2;
+   return SendInput(2,new[]{down,up},Marshal.SizeOf<Input>())==2;
+  }
  [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr handle,uint message,IntPtr w,IntPtr l);
  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
@@ -75,7 +89,7 @@ function Capture([string]$name){
 }
 $script:automationError=$null
 $script:accessibleText=''
-function Label-Rectangle {
+function Label-Rectangle([string]$labelText='Итоги: эта сессия') {
  $element=[Windows.Automation.AutomationElement]::FromHandle($handle)
  $all=$element.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
  foreach($item in $all){
@@ -84,8 +98,8 @@ function Label-Rectangle {
    try{
     $text=$pattern.DocumentRange.GetText(-1)
     if($text.Length -gt $script:accessibleText.Length){$script:accessibleText=$text}
-    if(-not $text.Contains('Уведомлять о завершении')){continue}
-    $range=$pattern.DocumentRange.FindText('Уведомлять о завершении',$false,$false)
+     if(-not $text.Contains($labelText)){continue}
+     $range=$pattern.DocumentRange.FindText($labelText,$false,$false)
     if($range){$rects=$range.GetBoundingRectangles();if($rects.Count -gt 0){return $rects[0]}}
    }catch{$script:automationError=$_.Exception.Message}
   }
@@ -108,10 +122,25 @@ function Move-Pointer([int]$x,[int]$y){
   Start-Sleep -Milliseconds 200
  }
  Demand-Focus
- if(-not [HoverWindow]::SetCursorPos($x,$y)){throw 'Windows refused moving pointer; no hover claim'}
+  if(-not [HoverWindow]::SetCursorPos($x,$y)){throw 'Windows refused moving pointer; no hover claim'}
  $point=[HoverWindow+Point]::new()
  if(-not [HoverWindow]::GetCursorPos([ref]$point) -or $point.X -ne $x -or $point.Y -ne $y){throw 'Pointer position was not confirmed'}
  Start-Sleep -Milliseconds 600
+}
+function Measure-Hover {
+ $a=[Drawing.Bitmap]::new((Join-Path $Output 'normal.png'))
+ $b=[Drawing.Bitmap]::new((Join-Path $Output 'hover.png'))
+ $c=[Drawing.Bitmap]::new((Join-Path $Output 'leave.png'))
+ try{
+  $changed=0;$after=0
+  $left=[Math]::Max(0,[int]($label.X-$window.Left));$top=[Math]::Max(0,[int]($label.Y-$window.Top))
+  $right=[Math]::Min($a.Width,$left+[int]$label.Width);$bottom=[Math]::Min($a.Height,$top+[int]$label.Height)
+  for($y=$top;$y -lt $bottom;$y++){for($x=$left;$x -lt $right;$x++){
+   if($a.GetPixel($x,$y).ToArgb() -ne $b.GetPixel($x,$y).ToArgb()){$changed++}
+   if($a.GetPixel($x,$y).ToArgb() -ne $c.GetPixel($x,$y).ToArgb()){$after++}
+  }}
+  return @{status=if($changed -gt 20 -and $after -eq 0){'passed'}else{'failed'};changedHoverPixels=$changed;changedAfterLeavePixels=$after}
+ }finally{$a.Dispose();$b.Dispose();$c.Dispose()}
 }
 $confirmedStatus=$null
 if($ReadOnly -and $ExpectedStatusPattern){
@@ -130,6 +159,89 @@ if($ReadOnly -and $ExpectedStatusPattern){
  if(-not $confirmedStatus){Capture 'not-ready';throw 'Control rendered but expected confirmed status was not observed'}
 }
 Capture 'loaded'
+if($CompletionPopups){
+ $shell=New-Object -ComObject WScript.Shell
+ if($ManualFocus){
+  @{title=$Title;handle=$handle.ToInt64();status='waiting-for-owner-focus';expires=$null}|ConvertTo-Json|Set-Content (Join-Path $Output 'manual-focus-ready.json')
+  while([HoverWindow]::GetForegroundWindow() -ne $handle){
+   if(-not [HoverWindow]::IsWindow($handle)){throw 'Owner closed the test terminal; verification cancelled'}
+   Start-Sleep -Milliseconds 100
+  }
+ }
+ function Focus-OwnWindow {
+  if($ManualFocus){Demand-Focus;return}
+  if([HoverWindow]::GetForegroundWindow() -ne $handle){
+   [void]$shell.AppActivate($Title)
+   [void][HoverWindow]::SetForegroundWindow($handle)
+   $until=[datetime]::UtcNow.AddSeconds(2)
+   while([HoverWindow]::GetForegroundWindow() -ne $handle -and [datetime]::UtcNow -lt $until){Start-Sleep -Milliseconds 100}
+  }
+  Demand-Focus
+ }
+ Focus-OwnWindow
+  function Await-Range([string]$text){
+  $end=[datetime]::UtcNow.AddSeconds(12)
+  do{$range=Label-Rectangle $text;if($range){return $range};Start-Sleep -Milliseconds 100}while([datetime]::UtcNow -lt $end)
+   Capture 'missing-native-text'
+   @{expected=$text;accessibleText=$script:accessibleText}|ConvertTo-Json|Set-Content (Join-Path $Output 'missing-native-text.json')
+   throw "Expected native UI text missing: $text"
+ }
+  function Click-Range($range,[int]$holdMilliseconds=0){
+   Focus-OwnWindow
+   if(-not [HoverWindow]::SetCursorPos([int]($range.X+$range.Width/2),[int]($range.Y+$range.Height/2))){throw 'Windows refused moving pointer'}
+   Start-Sleep -Milliseconds 100
+   [HoverWindow]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+   try{if($holdMilliseconds){Start-Sleep -Milliseconds $holdMilliseconds;Capture 'button-held'}}
+   finally{[HoverWindow]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}
+  }
+  Click-Range (Await-Range 'Итоги: эта сессия') 1200
+  [void](Await-Range 'Итоги выполнения — эта сессия')
+ [void](Await-Range 'Наследовать')
+ [void](Await-Range 'Не уведомлять')
+ Capture 'session-popup'
+ Focus-OwnWindow
+ if(-not [HoverWindow]::PressKey(0x0d)){throw 'Windows refused Enter'}
+ [void](Await-Range 'AInbox · Наследовать · включено')
+  Click-Range (Await-Range 'Итоги: эта сессия') 1200
+  [void](Await-Range 'Итоги выполнения — эта сессия')
+  Focus-OwnWindow
+  if(-not [HoverWindow]::PressKey(0x1b)){throw 'Windows refused Escape'}
+  Start-Sleep -Milliseconds 300
+  Click-Range (Await-Range 'Итоги: эта сессия')
+  [void](Await-Range 'Итоги выполнения — эта сессия')
+ Click-Range (Await-Range 'Уведомлять')
+ [void](Await-Range 'Подтверждено сервером')
+  Click-Range (Await-Range 'Итоги: все проекты') 1200
+ $script:accessibleText=''
+  [void](Await-Range 'Итоги выполнения — все проекты')
+ if($script:accessibleText.Contains('Наследовать')){throw 'Session modes leaked into global popup'}
+ Capture 'global-popup'
+  Click-Range (Await-Range 'Не уведомлять')
+  Start-Sleep -Milliseconds 400
+  Capture 'popups-saved'
+  Click-Range (Await-Range 'Итоги: эта сессия')
+  [void](Await-Range 'Итоги выполнения — эта сессия')
+  Focus-OwnWindow
+  if(-not [HoverWindow]::PressKey(0x28)){throw 'Windows refused Down'}
+  Start-Sleep -Milliseconds 200
+  if(-not [HoverWindow]::PressKey(0x0d)){throw 'Windows refused Enter'}
+  [void](Await-Range 'AInbox · Не уведомлять')
+  Click-Range (Await-Range 'Итоги: все проекты')
+  [void](Await-Range 'Итоги выполнения — все проекты')
+  Focus-OwnWindow
+  if(-not [HoverWindow]::PressKey(0x1b)){throw 'Windows refused Escape'}
+  Start-Sleep -Milliseconds 300
+  Click-Range (Await-Range 'Итоги: все проекты')
+  [void](Await-Range 'Итоги выполнения — все проекты')
+  Focus-OwnWindow
+  if(-not [HoverWindow]::PressKey(0x26)){throw 'Windows refused Up'}
+  Start-Sleep -Milliseconds 200
+  if(-not [HoverWindow]::PressKey(0x0d)){throw 'Windows refused Enter'}
+  [void](Await-Range 'Итоги: все проекты · [x]')
+  Capture 'keyboard-saved'
+  @{status='passed';sessionPopup=$true;globalPopup=$true;heldReleaseMilliseconds=1200;sessionSelection='mouse+keyboard';globalSelection='mouse+keyboard';currentModeEnter='no-op';escape='both scopes';maximized=$true;hoverVerified=$false;paletteOpeningVerified=$false;manualFocus=$ManualFocus.IsPresent}|ConvertTo-Json -Depth 4|Set-Content (Join-Path $Output 'window-receipt.json')
+  return
+}
 if($ReadOnly){
   @{status='passed';renderedControl=$true;confirmedStatus=$confirmedStatus;maximized=$true;mouseClicks=0;programmaticPointerMoves=0;readOnly=$true}|ConvertTo-Json|Set-Content (Join-Path $Output 'window-receipt.json')
  return
@@ -176,18 +288,6 @@ Capture 'hover'
 Move-Pointer $outsideX $outsideY
 Capture 'leave'
 }
-$a=[Drawing.Bitmap]::new((Join-Path $Output 'normal.png'))
-$b=[Drawing.Bitmap]::new((Join-Path $Output 'hover.png'))
-$c=[Drawing.Bitmap]::new((Join-Path $Output 'leave.png'))
-try{
- $changed=0;$after=0
- $left=[Math]::Max(0,[int]($label.X-$window.Left));$top=[Math]::Max(0,[int]($label.Y-$window.Top))
- $right=[Math]::Min($a.Width,$left+[int]$label.Width);$bottom=[Math]::Min($a.Height,$top+[int]$label.Height)
- for($y=$top;$y -lt $bottom;$y++){for($x=$left;$x -lt $right;$x++){
-  if($a.GetPixel($x,$y).ToArgb() -ne $b.GetPixel($x,$y).ToArgb()){$changed++}
-  if($a.GetPixel($x,$y).ToArgb() -ne $c.GetPixel($x,$y).ToArgb()){$after++}
- }}
- $status=if($changed -gt 20 -and $after -eq 0){'passed'}else{'failed'}
-   @{status=$status;changedHoverPixels=$changed;changedAfterLeavePixels=$after;maximized=$true;realMouseMovement=$true;mouseClicks=0;observeOnly=$ObserveOnly.IsPresent;programmaticPointerMoves=if($ObserveOnly){0}else{3};manualWindowActivation=$ManualFocus.IsPresent;window=@{left=$window.Left;top=$window.Top;right=$window.Right;bottom=$window.Bottom};label=@{x=$label.X;y=$label.Y;width=$label.Width;height=$label.Height}}|ConvertTo-Json -Depth 4|Set-Content (Join-Path $Output 'window-receipt.json')
- if($status -ne 'passed'){throw 'Hover did not change/restorе the label pixels'}
-}finally{$a.Dispose();$b.Dispose();$c.Dispose()}
+$hover=Measure-Hover
+@{status=$hover.status;changedHoverPixels=$hover.changedHoverPixels;changedAfterLeavePixels=$hover.changedAfterLeavePixels;maximized=$true;realMouseMovement=$true;mouseClicks=0;observeOnly=$ObserveOnly.IsPresent;programmaticPointerMoves=if($ObserveOnly){0}else{3};manualWindowActivation=$ManualFocus.IsPresent;window=@{left=$window.Left;top=$window.Top;right=$window.Right;bottom=$window.Bottom};label=@{x=$label.X;y=$label.Y;width=$label.Width;height=$label.Height}}|ConvertTo-Json -Depth 4|Set-Content (Join-Path $Output 'window-receipt.json')
+if($hover.status -ne 'passed'){throw 'Hover did not change/restore the label pixels'}

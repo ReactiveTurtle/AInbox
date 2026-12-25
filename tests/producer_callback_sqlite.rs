@@ -1,8 +1,8 @@
 //! Producer enrollment via real local HTTP/SQLite and an injected in-memory secret store.
 //! No OS credentials, outbound callback, OpenCode, model or Bot API access.
 use ainbox::{
-    secrets::SecretStore,
-    service::{InboxService, ServiceError, generate_token, http, producer_actions},
+    secrets::{SecretStore, SecretStoreError},
+    service::{InboxService, generate_token, http, producer_actions},
     sqlite::SqliteInbox,
 };
 use reqwest::{Client, Method, Response};
@@ -32,7 +32,7 @@ struct ProtectedState {
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<ProtectedState>>);
 impl SecretStore for Memory {
-    fn get(&self, name: &str) -> Result<Option<String>, ServiceError> {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretStoreError> {
         let (value, hook) = {
             let mut state = self.0.lock().unwrap();
             (state.values.get(name).cloned(), state.before_get_sql.take())
@@ -45,20 +45,20 @@ impl SecretStore for Memory {
         }
         Ok(value)
     }
-    fn set(&self, name: &str, value: &str) -> Result<(), ServiceError> {
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretStoreError> {
         let mut state = self.0.lock().unwrap();
         if state.fail_set {
-            return Err(ServiceError::Unavailable);
+            return Err(SecretStoreError::Unavailable);
         }
         state.values.insert(name.to_owned(), value.to_owned());
         state.writes += 1;
         if state.commit_then_fail {
             state.commit_then_fail = false;
-            return Err(ServiceError::Unavailable);
+            return Err(SecretStoreError::Unavailable);
         }
         Ok(())
     }
-    fn delete(&self, name: &str) -> Result<(), ServiceError> {
+    fn delete(&self, name: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().values.remove(name);
         Ok(())
     }

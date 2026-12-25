@@ -345,12 +345,12 @@ async fn typed_question_roundtrip_shared_read_and_reopen_do_not_close_or_cancel_
     assert_eq!(read["question"], event["question"]);
     assert!(read["readAtMillis"].is_number());
     assert_eq!(read["state"], "active");
-    let shared = f.feed(&b.token, false).await;
+    let shared = f.feed(&b.token, true).await;
     assert_eq!(shared["items"][0]["readAtMillis"], read["readAtMillis"]);
     assert_eq!(
         f.scalar("SELECT count(*) FROM telegram_cleanup_requests")
             .await,
-        0
+        1
     );
     assert_eq!(
         f.scalar("SELECT count(*) FROM notification_outbox WHERE cancelled_at_millis IS NULL")
@@ -358,7 +358,7 @@ async fn typed_question_roundtrip_shared_read_and_reopen_do_not_close_or_cancel_
         1
     );
     f.restart().await;
-    assert_eq!(f.feed(&a.token, false).await["items"][0], read);
+    assert_eq!(f.feed(&a.token, true).await["items"][0], read);
     assert_eq!(
         f.event(EVENTS, &source.token, &event, 200).await["changed"],
         false

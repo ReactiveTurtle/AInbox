@@ -1,6 +1,6 @@
 //! Local HTTP checks with memory repository/secrets. No PostgreSQL, native model or messenger calls.
 use ainbox::{
-    secrets::SecretStore,
+    secrets::{SecretStore, SecretStoreError},
     service::{
         ServiceError,
         admin::{LocalAdmin, prepare_grant},
@@ -19,14 +19,14 @@ use std::{
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<HashMap<String, String>>>);
 impl SecretStore for Memory {
-    fn get(&self, name: &str) -> Result<Option<String>, ServiceError> {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretStoreError> {
         Ok(self.0.lock().unwrap().get(name).cloned())
     }
-    fn set(&self, name: &str, value: &str) -> Result<(), ServiceError> {
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().insert(name.into(), value.into());
         Ok(())
     }
-    fn delete(&self, name: &str) -> Result<(), ServiceError> {
+    fn delete(&self, name: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().remove(name);
         Ok(())
     }
@@ -51,6 +51,13 @@ impl WorkspaceRepository for Repository {
                     session_id: Some("ses_exact".into()),
                     created_at_millis: None,
                     read_at_millis: None,
+                    source_id: Some(1),
+                    session_title: Some("Exact session".into()),
+                    project_id: Some("project_exact".into()),
+                    execution_id: None,
+                    message_id: None,
+                    request_id: None,
+                    question_fields: Vec::new(),
                 }]
             } else {
                 vec![]

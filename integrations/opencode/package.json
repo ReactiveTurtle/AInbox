@@ -3,13 +3,19 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.mjs", "./tui": "./src/tui.tsx" },
-  "engines": { "node": ">=24" },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./tui": "./src/tui.tsx"
+  },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "test": "node --test",
     "verify:keyring": "node scripts/verify-keyring.mjs"
   },
   "dependencies": {
-    "@napi-rs/keyring": "2.1.2"
+    "@napi-rs/keyring": "2.1.2",
+    "@opencode/client": "2.2.7"
   }
 }

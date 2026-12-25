@@ -135,34 +135,6 @@
             <p role="status">{{ policyNotice() }}</p>
           }
           @if (policyAvailable()) {
-            @if (completionPolicy(); as completion) {
-              <article class="card" aria-labelledby="completion-default-heading">
-                <h3 id="completion-default-heading">Завершения во всех проектах</h3>
-                <label
-                  ><input
-                    #globalCompletion
-                    type="checkbox"
-                    [checked]="completion.enabled"
-                    [disabled]="
-                      loading() ||
-                      busy() ||
-                      policyBusy() !== null ||
-                      completion.revision === 9007199254740991
-                    "
-                    (change)="setCompletionPolicy(globalCompletion)"
-                  />
-                  Уведомлять о завершении по умолчанию</label
-                >
-                <p class="muted">
-                  В OpenCode у сессии: наследовать / уведомлять / не уведомлять. По умолчанию —
-                  наследовать. Явный выбор важнее общей галочки. Вопросы и запросы разрешений от неё
-                  не зависят; итоги субагентов дополнительно ограничены настройкой источника.
-                </p>
-                @if (policyBusy() === 0) {
-                  <p role="status">Сохраняем…</p>
-                }
-              </article>
-            }
             @for (policy of policies(); track policy.id) {
               <article class="card" [attr.data-integration-id]="policy.id">
                 <h3>{{ policy.name }}</h3>

@@ -1,0 +1,637 @@
+{
+  "version": 1,
+  "fileLimit": 500,
+  "files": {
+    "src/opencode.rs": 523,
+    "src/service/admin.rs": 512,
+    "src/sqlite/migrations.rs": 593,
+    "src/sqlite/tests.rs": 627,
+    "src/telegram_api.rs": 666,
+    "tests/anchored_completion_http.rs": 757,
+    "tests/consumer_actions_sqlite.rs": 689,
+    "tests/consumer_admin_sqlite.rs": 975,
+    "tests/consumer_inbox_sqlite.rs": 751,
+    "tests/inbox_http.rs": 611,
+    "tests/inbox_sqlite.rs": 775,
+    "tests/integrations_sqlite.rs": 538,
+    "tests/integration_events_sqlite.rs": 548,
+    "tests/integration_policy_sqlite.rs": 729,
+    "tests/opencode_http.rs": 1468,
+    "tests/owner_auth_sqlite.rs": 605,
+    "tests/producer_callback_sqlite.rs": 540,
+    "tests/questions_sqlite.rs": 913,
+    "tests/role_registration_sqlite.rs": 678,
+    "tests/support/telegram_continuous.rs": 612,
+    "tests/support/telegram_multi_device.rs": 945,
+    "tests/support/telegram_questions.rs": 694,
+    "tests/telegram_consumer.rs": 1529,
+    "tests/vk_settings_http.rs": 704,
+    "tests/workspace_sqlite.rs": 891,
+    "integrations/telegram/src/http.rs": 690,
+    "integrations/telegram/src/setup.rs": 586
+  },
+  "lints": [
+    {
+      "file": "integrations/telegram/src/hub/store.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "5f4fb29cf54a73d5e7fe31eb2e77e23949f85f1743837b6b12e606d6a5b2d238",
+      "measured": 1,
+      "line": 305
+    },
+    {
+      "file": "integrations/telegram/src/hub/store.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "67203b8c5872b0bc9e2d78e40135b36ff38f38721b8db9bb715e2f0635806165",
+      "measured": 1,
+      "line": 284
+    },
+    {
+      "file": "integrations/telegram/src/hub/store.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "736d829a76bf532d4dc0b7ef5c40dd76b19c68cbb0032aa133026e9d18a1454d",
+      "measured": 1,
+      "line": 294
+    },
+    {
+      "file": "integrations/telegram/src/hub/store.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "829d9056ba67533857ca8a045b26fc172807151cb943f91561848afe5facfdab",
+      "measured": 1,
+      "line": 297
+    },
+    {
+      "file": "integrations/telegram/src/hub/store.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "8a25ff8b8347ed2b05d9680317e5b320e0dc2197120d87a4e84d3bc465ef3d02",
+      "measured": 1,
+      "line": 305
+    },
+    {
+      "file": "integrations/telegram/src/hub/store.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "9273d00cc73897febea3048ea594bdee24c082ea0363c208b14a0b0cfb32063b",
+      "measured": 1,
+      "line": 283
+    },
+    {
+      "file": "integrations/telegram/src/hub/store.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "e0c67e4f4ec5608da8d388173123b1b1c1655e064bc43f485399ba28c9409735",
+      "measured": 1,
+      "line": 283
+    },
+    {
+      "file": "integrations/telegram/src/hub/store.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "e45a747b92dd34f8d86cfdcba2cf57b22bee7e3e480317279bf2661a8b512237",
+      "measured": 1,
+      "line": 286
+    },
+    {
+      "file": "integrations/telegram/src/hub/store.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "e84fbc20341ce732c03f5b30b24aba8b79803ccdcbbe2d1fee4796675303b5e3",
+      "measured": 1,
+      "line": 306
+    },
+    {
+      "file": "integrations/telegram/src/journal.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "63fd71b80f791c9c2a453e0aa9a13aa6bba60987eacbcc8af56ec481ea847206",
+      "measured": 1,
+      "line": 276
+    },
+    {
+      "file": "integrations/telegram/src/journal/replies.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "d84a36ea4421f90224a8422d906f65e52b9a5e5dac8f46af5f009130c35055c6",
+      "measured": 1,
+      "line": 81
+    },
+    {
+      "file": "integrations/telegram/src/lib.rs",
+      "code": "clippy::too_many_lines",
+      "site": "4c431c75bb4a8ad9a2933e4c4f3f9b51cc8eced231b7e3a2362d0333fe0a132f",
+      "measured": 172,
+      "line": 317
+    },
+    {
+      "file": "integrations/telegram/src/main.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "808057b5c21c32fd1b686451feb8fa72acb6d6a0191f14770c85d9e3ba4bb1f4",
+      "measured": 1,
+      "line": 164
+    },
+    {
+      "file": "integrations/telegram/src/main.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "81a4ed30296bbdafb1b9adcd8a350f9c74e6257cf4b304eed16521eb3f0ba323",
+      "measured": 1,
+      "line": 159
+    },
+    {
+      "file": "integrations/telegram/src/main.rs",
+      "code": "clippy::too_many_lines",
+      "site": "1911f317f26efae8d320a59ecb018e20cf3c1d38a3c35cc72f5b609963572607",
+      "measured": 129,
+      "line": 51
+    },
+    {
+      "file": "integrations/telegram/src/questions.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "1e5479bdf6b3c86a43c394d20288c449d323c518eb49708cec40b16ea13d5df4",
+      "measured": 1,
+      "line": 114
+    },
+    {
+      "file": "integrations/telegram/src/questions/draft.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "2987fa3eabf2fd5a77902bc5feb46ba432d568a45d1ef99c1b375562ff035d72",
+      "measured": 1,
+      "line": 119
+    },
+    {
+      "file": "integrations/telegram/src/questions/draft.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "41fd15239f86597f3b50f0e90d8cc230c61e88c92133edd48fa2d6f9fb5844f0",
+      "measured": 1,
+      "line": 126
+    },
+    {
+      "file": "integrations/telegram/src/questions/draft.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "4610786c284b852f5313150323caa2fee2e3dbed16dd5df02f42998ef681a9c4",
+      "measured": 1,
+      "line": 124
+    },
+    {
+      "file": "integrations/telegram/src/questions/draft.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "536e86fa897d0456adf2b6156224785b62c8547833e5a42dd61ab830af42554b",
+      "measured": 1,
+      "line": 268
+    },
+    {
+      "file": "integrations/telegram/src/questions/draft.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "e057b6453a08da7dcb150cf9cade8fbb84cbf52fa35529a53f934917be63ec60",
+      "measured": 1,
+      "line": 121
+    },
+    {
+      "file": "integrations/telegram/src/replies.rs",
+      "code": "clippy::too_many_lines",
+      "site": "36da76d555673c1727158040a57341c52c53dde7d8322b3ca3f51565f9a2c3fb",
+      "measured": 105,
+      "line": 40
+    },
+    {
+      "file": "src/consumers/actions.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "c8d2d6cfbc537eac2d822a3b08d6cbeedacbbaf465fc8f116d37edc43d239939",
+      "measured": 1,
+      "line": 81
+    },
+    {
+      "file": "src/consumers/actions.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "db579c6a0101a4e1d026163f61f1cabc631d9dcbbea6d1d39e404cf96f611411",
+      "measured": 1,
+      "line": 75
+    },
+    {
+      "file": "src/format.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "f9b8494052b9e05e0ae2cc0f71b3cc8e3e5fa164fe333f709df4217b460ed98f",
+      "measured": 1,
+      "line": 114
+    },
+    {
+      "file": "src/integrations/questions.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "a39f976940e7a4220ef6f94c6a1f9a16852dd0b8e46c93757a98829603bc8c39",
+      "measured": 1,
+      "line": 122
+    },
+    {
+      "file": "src/opencode/anchored_completion.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "3318621bd6e11032a74bedd98195981333ecf28833a1aa14b95197a3e775a959",
+      "measured": 1,
+      "line": 156
+    },
+    {
+      "file": "src/opencode/anchored_completion.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "487ef0dba07db051a97afed6e072130a6d309dd5e6cc28fe9d911e5e98e87265",
+      "measured": 1,
+      "line": 185
+    },
+    {
+      "file": "src/opencode/anchored_completion.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "7ccbd39c87bbefbf99246b96d2d9a86908cd5473f6e889f65f81d65adb55e759",
+      "measured": 1,
+      "line": 201
+    },
+    {
+      "file": "src/opencode/anchored_completion.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "80c9b5efa0598862356854df76716108306fb7bb2ad6af1129012e04367bdad3",
+      "measured": 1,
+      "line": 153
+    },
+    {
+      "file": "src/opencode/anchored_completion.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "81678a89993ee6c2892044c4246abdf8d3bf908ed60e6f0e180591b985840bb8",
+      "measured": 1,
+      "line": 169
+    },
+    {
+      "file": "src/opencode/events.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "2a39609a2cbc5d7cb0b7b6597f8a513667bfa6ff48531d2cfcf0675c0cc69615",
+      "measured": 1,
+      "line": 125
+    },
+    {
+      "file": "src/opencode/observation.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "bdca2145d46b0124b87acc23802fdeacc49563e2725205b2200fa8391531971e",
+      "measured": 1,
+      "line": 133
+    },
+    {
+      "file": "src/opencode/observation.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "bdca2145d46b0124b87acc23802fdeacc49563e2725205b2200fa8391531971e",
+      "measured": 1,
+      "line": 149
+    },
+    {
+      "file": "src/opencode/observation.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "bdca2145d46b0124b87acc23802fdeacc49563e2725205b2200fa8391531971e",
+      "measured": 1,
+      "line": 154
+    },
+    {
+      "file": "src/screenshots.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "15c18f14851d4401e8e89122a00dda6140a7f4b515e086427bba3c1c164d40fe",
+      "measured": 1,
+      "line": 411
+    },
+    {
+      "file": "src/screenshots.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "af70bb7a1313691de8e62054eb603e839b7cf78875cdf23cafee72fb05b8874c",
+      "measured": 1,
+      "line": 411
+    },
+    {
+      "file": "src/service/action_dispatch.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "e882f2858a4aa98bfe7daad09d1ca20b3eb515913a5473c2acd34864df722636",
+      "measured": 1,
+      "line": 196
+    },
+    {
+      "file": "src/service/admin.rs",
+      "code": "clippy::too_many_lines",
+      "site": "4fc04be4cef495df5723f7ab723d0da77fb9a778bfa57a8e7377858043d74360",
+      "measured": 119,
+      "line": 391
+    },
+    {
+      "file": "src/service/http/openapi.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "7c459cdfe79b2faa140d4c1c1c6cb6034719ffe374d14f8d8c577c941352a8a4",
+      "measured": 1,
+      "line": 142
+    },
+    {
+      "file": "src/sqlite/action_dispatch.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "164fb2ccaf7b27204388a10935e62a75b71b1909e0ac27dc388a66294e244b30",
+      "measured": 1,
+      "line": 109
+    },
+    {
+      "file": "src/sqlite/action_dispatch.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "379444bddc98c04806800280dcaa8f783f9671eb4811d3dc4f50c5ea3c92392b",
+      "measured": 1,
+      "line": 109
+    },
+    {
+      "file": "src/sqlite/action_dispatch.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "d637c583591f75b28c37c0fd812f837459eaf4123ead2a7499878aadccf2c483",
+      "measured": 1,
+      "line": 109
+    },
+    {
+      "file": "src/sqlite/events.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "f2264ba9e3739b6936053645d8226374bc1faa993b2b3f3bda573972fbadde12",
+      "measured": 1,
+      "line": 79
+    },
+    {
+      "file": "src/sqlite/integrations.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "59f2f60315b96ba71882e5605b0b6bae28ed0bef327be298f4c2bc6a70385db3",
+      "measured": 1,
+      "line": 132
+    },
+    {
+      "file": "src/sqlite/tests.rs",
+      "code": "clippy::too_many_lines",
+      "site": "fffe252db45aeaed28f384b9c13cbc413a7a6d9dcc91367d45bbfff85f744d13",
+      "measured": 141,
+      "line": 485
+    },
+    {
+      "file": "src/telegram_forms.rs",
+      "code": "clippy::too_many_lines",
+      "site": "e69d5d48a68fe03fb41733c8c6f73dff9df921de950cac3d5cf22a8cfd8b1efe",
+      "measured": 109,
+      "line": 57
+    },
+    {
+      "file": "tests/anchored_completion_http.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "b50f02c7ab45406becc7d61b2aaef80df58968789455c83cb905a494025918b2",
+      "measured": 1,
+      "line": 231
+    },
+    {
+      "file": "tests/consumer_admin_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "0fba3a3f40a0ef248a01cc3d39eaba75f8423c4fbae4bf4a6f7eefbec69245c0",
+      "measured": 116,
+      "line": 306
+    },
+    {
+      "file": "tests/consumer_admin_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "4bda7f7d48286b819d26d41e1cc2909fde7152fbe1e3ce79401cbbb1b063b446",
+      "measured": 154,
+      "line": 148
+    },
+    {
+      "file": "tests/consumer_admin_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "4dd0d27a65d79c3a937c50891e820537fef7c8eb66d71c64517efb2ecf2b8923",
+      "measured": 151,
+      "line": 454
+    },
+    {
+      "file": "tests/core_runtime.rs",
+      "code": "clippy::too_many_lines",
+      "site": "5f6ecdcd49474f1925da958d2741812e90e6cf717f4cc765cc7dbfdbc8f6753f",
+      "measured": 214,
+      "line": 57
+    },
+    {
+      "file": "tests/core_ui_runtime.rs",
+      "code": "clippy::too_many_lines",
+      "site": "536a5923c3fffcae261fc631d35e7a19b0e32a99b76eced31f3382e1c27be68f",
+      "measured": 137,
+      "line": 108
+    },
+    {
+      "file": "tests/inbox_http.rs",
+      "code": "clippy::too_many_lines",
+      "site": "be09fd7c92d0868307ac905d83fa4d17fd59c4203f15a28e50c93f582139f649",
+      "measured": 205,
+      "line": 242
+    },
+    {
+      "file": "tests/inbox_http.rs",
+      "code": "clippy::too_many_lines",
+      "site": "e60c0d5c823693c0765b5904f56f7553495654c79bafec8565373cb82f5023d3",
+      "measured": 158,
+      "line": 452
+    },
+    {
+      "file": "tests/inbox_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "1bf7eed3a08c248207f169a3459aeada39f1cc7ca41fff787f29b11b599a9e93",
+      "measured": 140,
+      "line": 633
+    },
+    {
+      "file": "tests/inbox_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "6691346add49392aadd9a35dfd51d9be8ca9d982c5c6aed9c5c42a1790c044fc",
+      "measured": 559,
+      "line": 65
+    },
+    {
+      "file": "tests/integration_events_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "afad58781489ecd8b14664dcf7b90f2cf61f0f5f3ab9701c2efde5fcac0d9bc8",
+      "measured": 103,
+      "line": 399
+    },
+    {
+      "file": "tests/integration_policy_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "3472a5ebc3aa6c4344d066eadda9b7328beb5656e2dff630543526239a0c1775",
+      "measured": 122,
+      "line": 600
+    },
+    {
+      "file": "tests/integration_policy_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "739114750b61ed5967b4c036eea40c3de376aa0824643f7625e6f122335d216b",
+      "measured": 153,
+      "line": 378
+    },
+    {
+      "file": "tests/integrations_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "d637a82c0f128e78c1140bdcb2da9ecf0f41a93c5d1c30af50d9967ed598d5b2",
+      "measured": 383,
+      "line": 71
+    },
+    {
+      "file": "tests/owner_auth_runtime.rs",
+      "code": "clippy::too_many_lines",
+      "site": "157bcc35392116b99749093aafc7f0867a7c6aeab0963de43ea8bb9a7a11832a",
+      "measured": 195,
+      "line": 103
+    },
+    {
+      "file": "tests/owner_auth_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "87d2c8c038b09b4eba64a15b9f0d9eb623932e35c0476e571847005e0e7ab850",
+      "measured": 176,
+      "line": 146
+    },
+    {
+      "file": "tests/owner_auth_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "df5fe6be5bbb20f6a73378db19028644fe6832a14c8e2ba37d77c6e5c40379f7",
+      "measured": 117,
+      "line": 454
+    },
+    {
+      "file": "tests/questions_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "c6b1fb6c2a545c3d8d57c1df757dd1a52d11fb5aaec57cfc20cff84d9681152f",
+      "measured": 113,
+      "line": 663
+    },
+    {
+      "file": "tests/role_registration_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "471d807aa026c7f1bfc87bf189f2389f492c5824977501f1181245ca2e14b497",
+      "measured": 304,
+      "line": 203
+    },
+    {
+      "file": "tests/role_registration_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "9b26722953906389655517733d64c545f88be214ed12a7319e79e3b7e62ab1b3",
+      "measured": 119,
+      "line": 511
+    },
+    {
+      "file": "tests/screenshot_http.rs",
+      "code": "clippy::too_many_lines",
+      "site": "65dc641994230765adaa687da179f5757adb8fb96025485af7e59f4f5ba75a51",
+      "measured": 175,
+      "line": 149
+    },
+    {
+      "file": "tests/support/telegram_background.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "141a1d46c0cc6c7bb0b30a99171930c85c2d5f1ccea23e286fdb7ca4cd71f210",
+      "measured": 1,
+      "line": 66
+    },
+    {
+      "file": "tests/support/telegram_background.rs",
+      "code": "clippy::too_many_lines",
+      "site": "90f5b0319fd99ae293ff65406bb87e179a98b6005bc527b70c283ca78811af37",
+      "measured": 255,
+      "line": 7
+    },
+    {
+      "file": "tests/support/telegram_browser.rs",
+      "code": "clippy::too_many_lines",
+      "site": "144c5969b72b6743b0011b5b3093f62cdbd30c48ec8661cf3ae3cd189f384720",
+      "measured": 113,
+      "line": 21
+    },
+    {
+      "file": "tests/support/telegram_control_bridge.rs",
+      "code": "clippy::too_many_lines",
+      "site": "bfad7409cd344d4c5742d425e71c130a95d830f62e1d4619f88dbf9278dac78a",
+      "measured": 220,
+      "line": 20
+    },
+    {
+      "file": "tests/support/telegram_control_management.rs",
+      "code": "clippy::too_many_lines",
+      "site": "7a24f6c48f547425a95fa3b8a0f2e513a3f58948d3c96680ff0d5c8099fd3187",
+      "measured": 277,
+      "line": 6
+    },
+    {
+      "file": "tests/support/telegram_control_provisioning.rs",
+      "code": "clippy::excessive_nesting",
+      "site": "bcaa94eb114279b0c86850adcec038d6045ec48c9eb1e0aaf3845be8ddba8d25",
+      "measured": 1,
+      "line": 88
+    },
+    {
+      "file": "tests/support/telegram_control_provisioning.rs",
+      "code": "clippy::too_many_lines",
+      "site": "4c27f7d8b50704563ffc297f13240e67cc2db7410633a9eb4b3c93562913ce64",
+      "measured": 214,
+      "line": 71
+    },
+    {
+      "file": "tests/support/telegram_multi_device.rs",
+      "code": "clippy::too_many_lines",
+      "site": "708695931e9536d0ce6bfff97fb72b4b226ce5240ffb18ca750919a669aeec4d",
+      "measured": 170,
+      "line": 329
+    },
+    {
+      "file": "tests/support/telegram_multi_device.rs",
+      "code": "clippy::too_many_lines",
+      "site": "a531baa05acf3ac8ad289e17846cb199df51e31b59f2ca46966166317a7fab00",
+      "measured": 109,
+      "line": 175
+    },
+    {
+      "file": "tests/support/telegram_questions.rs",
+      "code": "clippy::too_many_lines",
+      "site": "93a39432098308da90cde8473fd9444ecc2b2d676f79d9e237e36fccff175b7f",
+      "measured": 135,
+      "line": 159
+    },
+    {
+      "file": "tests/telegram_consumer.rs",
+      "code": "clippy::too_many_lines",
+      "site": "07eab0c1f0172f986259d9b954b2b9e05ce56011185ac2af5ee9448b6ea409f5",
+      "measured": 124,
+      "line": 68
+    },
+    {
+      "file": "tests/telegram_consumer.rs",
+      "code": "clippy::too_many_lines",
+      "site": "37ce45d586e45240f8c85544382165389fb41c519db5a9faa783cf2ededb458d",
+      "measured": 102,
+      "line": 1069
+    },
+    {
+      "file": "tests/telegram_consumer.rs",
+      "code": "clippy::too_many_lines",
+      "site": "605c5efeddd91eea79f3362e765ed41aa0de6c6df50ce486fd4e42319be77e70",
+      "measured": 123,
+      "line": 1407
+    },
+    {
+      "file": "tests/telegram_native_background.rs",
+      "code": "clippy::too_many_lines",
+      "site": "9b4a99efd6ba4108820221970def2b3ef7456193ad1815f338bc2fc15c9a9cd8",
+      "measured": 134,
+      "line": 121
+    },
+    {
+      "file": "tests/vk_settings_http.rs",
+      "code": "clippy::too_many_lines",
+      "site": "a3f9bb085026d36c284fb48b654debca476b4edf87a0669127c8e8a6e7c124d3",
+      "measured": 493,
+      "line": 209
+    },
+    {
+      "file": "tests/workspace_context_runtime.rs",
+      "code": "clippy::too_many_lines",
+      "site": "c4e80edf1bdafc7b48886ba918644d26f0b6ed000195ea62d52d33e140b081c1",
+      "measured": 125,
+      "line": 86
+    },
+    {
+      "file": "tests/workspace_http.rs",
+      "code": "clippy::too_many_lines",
+      "site": "152eaec4d369fb569e15886f060c5c6ec6ee334086a497c17ececeaf4d085df5",
+      "measured": 132,
+      "line": 120
+    },
+    {
+      "file": "tests/workspace_sqlite.rs",
+      "code": "clippy::too_many_lines",
+      "site": "e00fe4ab841ff7ca330504880b59377f5944100b750fe733e25df0d778a00822",
+      "measured": 162,
+      "line": 465
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 //! Disposable native SQLite and real loopback HTTP; Memory LocalAdmin only.
 use ainbox::{
-    secrets::SecretStore,
+    secrets::{SecretStore, SecretStoreError},
     service::{
         InboxService, ServiceError,
         admin::{LocalAdmin, now},
@@ -24,14 +24,14 @@ use std::{
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<HashMap<String, String>>>);
 impl SecretStore for Memory {
-    fn get(&self, name: &str) -> Result<Option<String>, ServiceError> {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretStoreError> {
         Ok(self.0.lock().unwrap().get(name).cloned())
     }
-    fn set(&self, name: &str, value: &str) -> Result<(), ServiceError> {
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().insert(name.into(), value.into());
         Ok(())
     }
-    fn delete(&self, name: &str) -> Result<(), ServiceError> {
+    fn delete(&self, name: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().remove(name);
         Ok(())
     }
@@ -159,87 +159,47 @@ fn policy_path(id: i64) -> String {
 }
 
 #[tokio::test]
-async fn global_completion_default_is_shared_cas_protected_and_survives_reopen() {
+async fn retired_completion_routes_are_absent_and_historical_data_survives_reopen() {
     let f = Fixture::new().await;
     let a = f.register("Project A").await;
     let b = f.register("Project B").await;
-    let read = |token: String| {
-        f.client
-            .get(format!("{}/v1/producers/current/completion-policy", f.base))
-            .bearer_auth(token)
-    };
-    let initial = json!({"enabled":true,"revision":0,"enabledSinceMillis":0});
+    // The historical table/migration remains, but no runtime route reads or mutates it.
+    let historical = rusqlite::Connection::open(&f.path).unwrap();
+    historical.execute("UPDATE completion_policy SET enabled=0,revision=7,enabled_since_millis=NULL WHERE id=1", []).unwrap();
+    drop(historical);
     for token in [a["token"].as_str().unwrap(), b["token"].as_str().unwrap()] {
-        let response = read(token.into()).send().await.unwrap();
-        assert_eq!(response.status(), 200);
-        assert_eq!(response.headers()["cache-control"], "no-store");
-        assert_eq!(response.json::<Value>().await.unwrap(), initial);
+        assert_eq!(
+            f.client
+                .get(format!("{}/v1/producers/current/completion-policy", f.base))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
     }
-    let response = f
-        .owner(Method::PUT, "/admin/completion-policy")
-        .json(&json!({"enabled":false,"expectedRevision":0}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let off = response.json::<Value>().await.unwrap();
-    assert_eq!(
-        off,
-        json!({"enabled":false,"revision":1,"enabledSinceMillis":null})
-    );
-    assert_eq!(
-        read(b["token"].as_str().unwrap().into())
+    for method in [Method::GET, Method::PUT] {
+        let response = f
+            .owner(method, "/admin/completion-policy")
+            .json(&json!({"enabled":true,"expectedRevision":7}))
             .send()
             .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap(),
-        off
-    );
-    assert_eq!(
-        f.owner(Method::PUT, "/admin/completion-policy")
-            .json(&json!({"enabled":false,"expectedRevision":0}))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        409
-    );
-    assert_eq!(
-        f.owner(Method::PUT, "/admin/completion-policy")
-            .json(&json!({"enabled":false,"expectedRevision":1}))
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap(),
-        off
-    );
-    let response = f
-        .owner(Method::PUT, "/admin/completion-policy")
-        .json(&json!({"enabled":true,"expectedRevision":1}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let on = response.json::<Value>().await.unwrap();
-    assert_eq!(on["revision"], 2);
-    assert!(on["enabledSinceMillis"].as_i64().unwrap() > 0);
+            .unwrap();
+        assert_eq!(response.status(), 404);
+    }
     f.stop().await;
     let reopened = Fixture::at(f.path.clone()).await;
-    assert_eq!(
-        reopened
-            .owner(Method::GET, "/admin/completion-policy")
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap(),
-        on
-    );
+    let historical = rusqlite::Connection::open(&reopened.path).unwrap();
+    let saved: (bool, i64, Option<i64>) = historical
+        .query_row(
+            "SELECT enabled,revision,enabled_since_millis FROM completion_policy WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(saved, (false, 7, None));
+    drop(historical);
     assert_eq!(
         reopened.current(a["token"].as_str().unwrap()).await["includeChildSessions"],
         false
@@ -248,97 +208,19 @@ async fn global_completion_default_is_shared_cas_protected_and_survives_reopen()
 }
 
 #[tokio::test]
-async fn global_completion_policy_does_not_grant_owner_or_other_role_access() {
+async fn retired_completion_routes_are_absent_from_public_schema() {
     let f = Fixture::new().await;
-    let producer = f.register("Project").await;
-    let path = format!("{}/v1/producers/current/completion-policy", f.base);
-    assert_eq!(f.client.get(&path).send().await.unwrap().status(), 401);
-    assert_eq!(
-        f.client
-            .get(&path)
-            .bearer_auth(producer["token"].as_str().unwrap())
-            .header("origin", &f.base)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        403
-    );
-    assert_eq!(
-        f.client
-            .get(&path)
-            .bearer_auth(producer["token"].as_str().unwrap())
-            .header("sec-fetch-site", "same-origin")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        403
-    );
-    let client = f
+    let spec: Value = f
         .client
-        .post(format!("{}/v1/consumers", f.base))
-        .json(&json!({"name":"Viewer"}))
+        .get(format!("{}/api-docs/openapi.json", f.base))
         .send()
         .await
         .unwrap()
-        .json::<Value>()
+        .json()
         .await
         .unwrap();
-    assert_eq!(
-        f.client
-            .get(&path)
-            .bearer_auth(client["token"].as_str().unwrap())
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        401
-    );
-    assert_eq!(
-        f.client
-            .put(format!("{}/admin/completion-policy", f.base))
-            .bearer_auth(producer["token"].as_str().unwrap())
-            .json(&json!({"enabled":false,"expectedRevision":0}))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        403
-    );
-    let invalid = f
-        .owner(Method::PUT, "/admin/completion-policy")
-        .json(&json!({"enabled":false,"expectedRevision":-1}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(invalid.status(), 400);
-    assert_eq!(
-        f.owner(Method::GET, "/admin/completion-policy")
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap()["revision"],
-        0
-    );
-    f.client
-        .delete(format!("{}/v1/producers/current", f.base))
-        .bearer_auth(producer["token"].as_str().unwrap())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        f.client
-            .get(&path)
-            .bearer_auth(producer["token"].as_str().unwrap())
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        401
-    );
+    assert!(spec["paths"]["/v1/producers/current/completion-policy"].is_null());
+    assert!(spec["components"]["schemas"]["CompletionPolicy"].is_null());
     f.dispose().await;
 }
 fn replace_header(
@@ -780,7 +662,7 @@ async fn authentic_pre_policy_file_upgrades_through_production_adapter_without_l
         native::scalar::<i64>(&probe, "SELECT count(*) FROM _sqlx_migrations", vec![])
             .await
             .unwrap(),
-        12
+        13
     );
     assert_eq!(
         native::scalar::<Vec<u8>>(

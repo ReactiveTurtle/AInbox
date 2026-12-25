@@ -1,0 +1,9 @@
+[package]
+name = "ainbox-application"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[dependencies]
+ainbox-domain = { path = "../ainbox-domain" }

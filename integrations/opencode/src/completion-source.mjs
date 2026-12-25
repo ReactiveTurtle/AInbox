@@ -8,10 +8,15 @@ import { openSecretStore } from "./secret-store.mjs";
 import { createActionBridge } from "./action-bridge.mjs";
 import { createActionRoutes } from "./action-provider.mjs";
 import { createNativeNewTask } from "./native-new-task.mjs";
+import { createQuestionBridge, QUESTION_EVENT_TYPES } from "./question-bridge.mjs";
+import { createNativeQuestionClient } from "./native-question-client.mjs";
+import { createNativeAnswerQuestion } from "./native-answer-question.mjs";
+import { createGlobalWatch } from "./global-watch.mjs";
+import { projectContextFor } from "./project-context.mjs";
 
-/** Experimental completion-only setup. Does not install itself or perform native actions. */
+/** Producer runtime. No installation, polling ownership or Consumer grants here. */
 export async function startCompletionSource(ctx, { openSecrets = openSecretStore, report = code => console.warn(`AInbox source: ${code}`),
-  registerWatch = async () => undefined, initializationProgress = () => {} } = {}) {
+  registerWatch = async () => undefined, initializationProgress = () => {}, openQuestions = createNativeQuestionClient } = {}) {
   initializationProgress("configuration");
   const config = ctx.options ?? {};
   if (config.enabled !== true) return { close: async () => {}, idle: async () => {} };
@@ -48,14 +53,23 @@ export async function startCompletionSource(ctx, { openSecrets = openSecretStore
   let actionBridge;
   let actionToken;
   let actionsConnected = false;
+  let questionClient;
+  let discoverQuestions = true;
+  const nativeQuestions = async () => questionClient ??= await openQuestions({
+    location: ctx.location, nativeVersion: ctx.app.version, signal: controller.signal,
+  });
   const diagnostic = code => {
     if (lastDiagnostic !== code) { lastDiagnostic = code; report(code); }
   };
+  const globalWatch = createGlobalWatch({ storage: ctx.storage });
   const bridge = createCompletionBridge({ connectionKey, location: ctx.location, sessionIDs: config.sessions ?? [],
     storage: ctx.storage, stateKey: completionKey,
     getCompletionPolicy: async () => {
-      try { return await registration.getCompletionPolicy({ signal: controller.signal }); }
-      catch (error) { if (error.code === "revoked") { diagnostic("revoked"); void close(); } throw error; }
+      try {
+        // An unknown/revoked Producer must not regain access just because its local default is ON.
+        await registration.checkCurrent({ signal: controller.signal });
+        return await globalWatch.get();
+      } catch (error) { if (error.code === "revoked") { diagnostic("revoked"); void close(); } throw error; }
     },
     getPolicy: async () => {
       try { return await registration.getPolicy({ signal: controller.signal }); }
@@ -78,9 +92,21 @@ export async function startCompletionSource(ctx, { openSecrets = openSecretStore
       if (exact.length !== 1) throw new TypeError("Exact native message unavailable");
       return exact[0];
     } });
+  const questions = createQuestionBridge({ connectionKey, location: ctx.location, storage: ctx.storage,
+    stateKey: `ainbox/v1/${connectionKey}/questions`, nativeVersion: ctx.app.version,
+    getProjectContext: async () => {
+      try {
+        const client = await nativeQuestions();
+        if (typeof client.getProjectContext === "function") return await client.getProjectContext();
+      } catch { /* Missing display metadata never suppresses a verified question. */ }
+      return projectContextFor(ctx.location.project);
+    },
+    getSession: input => ctx.session.get(input, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]) }),
+    getForm: async input => (await nativeQuestions()).getForm(input) });
   // Validate persisted scope before opening resources or registering a new identity.
   initializationProgress("saved_state");
   await bridge.status();
+  await questions.status();
   try {
     // Completion-only phase: no reverse action endpoint or credential enrollment yet.
     initializationProgress("listener");
@@ -99,7 +125,12 @@ export async function startCompletionSource(ctx, { openSecrets = openSecretStore
       }
       if (!/^[a-f0-9]{64}$/.test(actionToken)) throw new Error("Invalid protected callback credential");
       initializationProgress("native_actions");
-      const native = createNativeNewTask({ session: ctx.session, isCurrent: frame => bridge.isCurrent(frame) });
+      const newTask = createNativeNewTask({ session: ctx.session, isCurrent: frame => bridge.isCurrent(frame) });
+      const answerQuestion = createNativeAnswerQuestion({ getQuestion: frame => questions.currentQuestion(frame),
+        getForm: async input => (await nativeQuestions()).getForm(input),
+        reply: async input => (await nativeQuestions()).reply(input) });
+      const adapter = frame => frame.action.type === "answerQuestion" ? answerQuestion : newTask;
+      const native = { checkCurrent: frame => adapter(frame).checkCurrent(frame), perform: frame => adapter(frame).perform(frame) };
       initializationProgress("action_ledger");
       actionBridge = createActionBridge({ connectionKey, location: ctx.location, storage: ctx.storage,
         stateKey: `ainbox/v1/${connectionKey}/actions`, getSession: input => ctx.session.get(input), ...native });
@@ -108,6 +139,21 @@ export async function startCompletionSource(ctx, { openSecrets = openSecretStore
       listener.setActions({ key: actionToken, dispatch: createActionRoutes({ bridge: actionBridge, routeKey: connectionKey }) });
     }
     const watchHandlers = {
+      async getGlobalWatch({ sessionID }) {
+        if (stopped) throw new Error("source_closed");
+        await bridge.getWatch({ sessionID }); // Verify exact native location/session before RPC access.
+        const value = await globalWatch.get();
+        if (stopped) throw new Error("source_closed");
+        return { sessionID, ...value };
+      },
+      async setGlobalWatch({ sessionID, enabled, expectedRevision }) {
+        if (stopped) throw new Error("source_closed");
+        await bridge.getWatch({ sessionID });
+        if (stopped) throw new Error("source_closed");
+        const value = await globalWatch.set({ enabled, expectedRevision });
+        kickReads(); kickSend();
+        return { sessionID, ...value };
+      },
       async getWatch(input) {
         if (stopped) throw new Error("source_closed");
         const result = await bridge.getWatch(input);
@@ -151,13 +197,17 @@ export async function startCompletionSource(ctx, { openSecrets = openSecretStore
               await registration.connectActions({ routeKey: connectionKey, token: actionToken, signal: controller.signal });
               actionsConnected = true;
             }
-            const result = await bridge.flush(async event => {
+            const publish = async event => {
               try { return await publisher(event); }
               catch (error) {
                 if (error.code === "revoked") { diagnostic("revoked"); void close(); }
                 throw error;
               }
-            });
+            };
+            // Questions never pass through completion watch/default/child policy.
+            const questionResult = await questions.flush(publish);
+            if (questionResult.blocked) diagnostic(questionResult.reason);
+            const result = await bridge.flush(publish);
             if (result.blocked) diagnostic(result.reason);
           } catch (error) {
             if (!stopped) diagnostic(["revoked", "credential_missing", "registration_unknown"].includes(error.code)
@@ -174,7 +224,19 @@ export async function startCompletionSource(ctx, { openSecrets = openSecretStore
       readTask = (async () => {
         while (readDirty && !stopped) {
           readDirty = false;
-          try { await bridge.resolvePending(); kickSend(); }
+          try {
+            if (discoverQuestions) {
+              try {
+                const pending = await (await nativeQuestions()).listPending();
+                if (stopped) break;
+                await questions.discover(pending);
+                discoverQuestions = false;
+              } catch { if (!stopped) diagnostic("native_questions_unavailable"); }
+            }
+            if (stopped) break;
+            await questions.resolvePending();
+            await bridge.resolvePending(); kickSend();
+          }
           catch {
             if (!stopped) { diagnostic("source_storage_unavailable"); void close(); }
           }
@@ -183,11 +245,12 @@ export async function startCompletionSource(ctx, { openSecrets = openSecretStore
     }
     initializationProgress("subscription");
     await bridge.invalidateCorrelation();
+    await questions.invalidate();
     void (async () => {
       try {
-        for await (const event of ctx.event.subscribe({ types: [...COMPLETION_EVENT_TYPES], signal: controller.signal })) {
+        for await (const event of ctx.event.subscribe({ types: [...COMPLETION_EVENT_TYPES, ...QUESTION_EVENT_TYPES], signal: controller.signal })) {
           if (stopped) break;
-          const result = await bridge.observe(event);
+          const result = QUESTION_EVENT_TYPES.includes(event.type) ? await questions.observe(event) : await bridge.observe(event);
           if (result.accepted) { kickReads(); kickSend(); }
         }
         if (!stopped) { diagnostic("event_stream_closed"); void close(); }
@@ -204,6 +267,7 @@ export async function startCompletionSource(ctx, { openSecrets = openSecretStore
       close,
       async idle() { while (readTask || sendTask) await Promise.all([readTask, sendTask]); },
       status: () => bridge.status(),
+      questionStatus: () => questions.status(),
       ...watchHandlers,
     };
   } catch (error) {

@@ -1,9 +1,9 @@
 //! Disposable actual HTTP/SQLite. No OpenCode, model, messenger or production data.
 use ainbox::{
     consumers::InboxGrant,
-    secrets::SecretStore,
+    secrets::{SecretStore, SecretStoreError},
     service::{
-        InboxService, ServiceError,
+        InboxService,
         admin::{LocalAdmin, prepare_grant},
         consumer_admin, generate_token, http,
         workspace::{self, WorkspaceQuery, WorkspaceRepository},
@@ -25,14 +25,14 @@ mod native;
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<HashMap<String, String>>>);
 impl SecretStore for Memory {
-    fn get(&self, name: &str) -> Result<Option<String>, ServiceError> {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretStoreError> {
         Ok(self.0.lock().unwrap().get(name).cloned())
     }
-    fn set(&self, name: &str, value: &str) -> Result<(), ServiceError> {
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().insert(name.into(), value.into());
         Ok(())
     }
-    fn delete(&self, name: &str) -> Result<(), ServiceError> {
+    fn delete(&self, name: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().remove(name);
         Ok(())
     }
@@ -261,6 +261,141 @@ async fn sqlite_workspace_requires_owner_not_publisher_and_validates_origin_quer
 }
 
 #[tokio::test]
+async fn workspace_context_keeps_exact_source_addresses_and_projects_question_labels_without_payload_keys()
+ {
+    let f = Fixture::new().await;
+    let a = f.register("OpenCode").await;
+    let b = f.register("OpenCode").await;
+    let question = json!({"fields":[
+        {"key":"PRIVATE_FIELD_KEY","type":"singleChoice","title":"Окружение","description":"Выберите среду\nБез выполнения действий","required":true,"allowCustom":true,
+         "options":[{"value":"PRIVATE_OPTION_VALUE","label":"Тестовое","description":"Проверка без рабочих данных"}]},
+        {"key":"note","type":"text","title":"Комментарий <script>","required":false},
+        {"key":"checks","type":"multipleChoice","title":"Проверки","required":true,"allowCustom":false,"options":[{"value":"smoke","label":"Короткая"}]}
+    ]});
+    for (token, suffix) in [(&a, "a"), (&b, "b")] {
+        f.post("/v1/producers/current/events",token,json!({"externalId":"same-local-request","state":"active","title":format!("Вопрос {suffix}"),"message":"Полный текст 😀","sessionTitle":format!("Работа в проекте {suffix}"),
+            "sourceRef":{"projectId":format!("project_{suffix}"),"sessionId":format!("ses_{suffix}"),"executionId":format!("run_{suffix}"),"messageId":format!("msg_{suffix}"),"requestId":format!("req_{suffix}")},"question":question})).await;
+    }
+    let first = f.page("").await;
+    assert_eq!(first["items"].as_array().unwrap().len(), 2);
+    let rows = first["items"].as_array().unwrap();
+    assert_ne!(rows[0]["sourceId"], rows[1]["sourceId"]);
+    for suffix in ["a", "b"] {
+        let row = rows
+            .iter()
+            .find(|row| row["title"] == format!("Вопрос {suffix}"))
+            .unwrap();
+        assert_eq!(row["kind"], "form");
+        assert_eq!(row["status"], "pending");
+        assert_eq!(row["readAtMillis"], Value::Null);
+        assert_eq!(row["sessionTitle"], format!("Работа в проекте {suffix}"));
+        assert_eq!(row["projectId"], format!("project_{suffix}"));
+        assert_eq!(row["sessionId"], format!("ses_{suffix}"));
+        assert_eq!(row["requestId"], format!("req_{suffix}"));
+        assert_eq!(row["executionId"], format!("run_{suffix}"));
+        assert_eq!(row["messageId"], format!("msg_{suffix}"));
+        assert_eq!(
+            row["questionFields"][0],
+            json!({"type":"singleChoice","title":"Окружение","description":"Выберите среду\nБез выполнения действий","required":true,"allowCustom":true,
+            "options":[{"label":"Тестовое","description":"Проверка без рабочих данных"}]})
+        );
+        assert_eq!(
+            row["questionFields"][1],
+            json!({"type":"text","title":"Комментарий <script>","required":false})
+        );
+        assert_eq!(row["questionFields"][2]["type"], "multipleChoice");
+    }
+    let serialized = first.to_string();
+    for hidden in [
+        "PRIVATE_FIELD_KEY",
+        "PRIVATE_OPTION_VALUE",
+        a.as_str(),
+        b.as_str(),
+        "apiBaseUrl",
+    ] {
+        assert!(!serialized.contains(hidden));
+    }
+    assert_eq!(
+        f.page("").await,
+        first,
+        "Viewing must not change read/action/source state"
+    );
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn workspace_context_uses_explicit_completion_and_retains_closed_question_history_without_changing_read_semantics()
+ {
+    let f = Fixture::new().await;
+    let token = f.register("Source").await;
+    f.post("/v1/producers/current/events",&token,json!({"externalId":"completion","state":"active","title":"Не угадывать по названию","message":"Точный итог","completion":{},
+        "sourceRef":{"sessionId":"ses_finished","messageId":"msg_finished","projectId":"project_finished"},"sessionTitle":"Завершённое выполнение"})).await;
+    f.post("/v1/notifications",&token,json!({"externalId":"ordinary","title":"Выполнение завершено","message":"Обычное уведомление","sessionId":"ses_legacy"})).await;
+    f.post("/v1/producers/current/events",&token,json!({"externalId":"question","state":"active","title":"Сохранённый вопрос","message":"Не закрывается прочтением",
+        "sourceRef":{"sessionId":"ses_question","requestId":"req_question"},"question":{"fields":[{"key":"note","type":"text","title":"Комментарий","required":true}]}})).await;
+    let page = f.page("").await;
+    let rows = page["items"].as_array().unwrap();
+    let completion = rows
+        .iter()
+        .find(|row| row["title"] == "Не угадывать по названию")
+        .unwrap();
+    assert_eq!(completion["kind"], "completion");
+    assert_eq!(completion["messageId"], "msg_finished");
+    let legacy = rows
+        .iter()
+        .find(|row| row["title"] == "Выполнение завершено")
+        .unwrap();
+    assert_eq!(legacy["kind"], "notification");
+    assert_eq!(legacy["sessionId"], "ses_legacy");
+    for optional in [
+        "projectId",
+        "sessionTitle",
+        "executionId",
+        "messageId",
+        "requestId",
+        "questionFields",
+    ] {
+        assert!(legacy.get(optional).is_none());
+    }
+    let question = rows.iter().find(|row| row["kind"] == "form").unwrap();
+    let id = question["id"].as_str().unwrap().to_owned();
+    let receipt = f.mark(&id).await;
+    let read = f.page("?history=true").await;
+    let question = read["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    assert_eq!(question["status"], "pending");
+    assert_eq!(question["readAtMillis"], receipt["readAtMillis"]);
+    f.post(
+        "/v1/producers/current/events",
+        &token,
+        json!({"externalId":"question","state":"obsolete","reason":"sourceClosed"}),
+    )
+    .await;
+    assert!(
+        !f.page("").await["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == id)
+    );
+    let history = f.page("?history=true").await;
+    let old = history["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    assert_eq!(old["status"], "closed");
+    assert_eq!(old["requestId"], "req_question");
+    assert_eq!(old["questionFields"][0]["title"], "Комментарий");
+    f.db.close().await;
+}
+
+#[tokio::test]
 async fn owner_read_enforces_write_authorization_canonical_ids_and_no_store() {
     let f = Fixture::new().await;
     let producer = f.register("Auth fixture").await;
@@ -328,70 +463,16 @@ async fn owner_read_enforces_write_authorization_canonical_ids_and_no_store() {
 
 #[tokio::test]
 async fn owner_read_is_shared_concurrently_idempotent_cross_inbox_and_persistent() {
-    let f = Fixture::new().await;
-    let a = f.register("A").await;
-    let b = f.register("B").await;
-    let one = f
-        .post(
-            "/v1/notifications",
-            &a,
-            json!({"externalId":"one","title":"One","message":"One"}),
-        )
-        .await;
-    let two = f
-        .post(
-            "/v1/notifications",
-            &b,
-            json!({"externalId":"two","title":"Two","message":"Two"}),
-        )
-        .await;
-    let three = f
-        .post(
-            "/v1/notifications",
-            &a,
-            json!({"externalId":"three","title":"Three","message":"Three"}),
-        )
-        .await;
-    let probe = native::open(&f.path, true).await;
-    let inbox: String = native::scalar(
-        &probe,
-        "SELECT c.inbox FROM consumers c JOIN notifications n ON n.publisher_id=c.id WHERE n.id=?1",
-        vec![one["id"].as_i64().unwrap().into()],
-    )
-    .await
-    .unwrap();
-    probe.close().await.unwrap();
-    let reader =
-        f.db.admin_create_inbox_client(
-            "Reader",
-            &[InboxGrant {
-                inbox,
-                can_mark_read: true,
-                ..InboxGrant::default()
-            }],
-        )
-        .await
-        .unwrap();
+    let (f, one, two, three, reader) = read_cases::shared_fixture().await;
     let feed = || {
         f.client
-            .get(format!("{}/v1/consumers/inbox", f.base))
+            .get(format!(
+                "{}/v1/consumers/inbox?includeInactive=true",
+                f.base
+            ))
             .bearer_auth(&reader.token)
             .send()
     };
-    assert!(
-        f.page("").await["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|i| i["readAtMillis"].is_null())
-    );
-    assert!(
-        feed().await.unwrap().json::<Value>().await.unwrap()["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|i| i["readAtMillis"].is_null())
-    );
     let id = format!("n:{}", one["id"]);
     let (left, right) = tokio::join!(f.mark(&id), f.mark(&id));
     assert_eq!(left, right);
@@ -466,31 +547,24 @@ async fn owner_read_is_shared_concurrently_idempotent_cross_inbox_and_persistent
         2
     );
     f.db.close().await;
-    let reopened = SqliteInbox::open(&f.path).await.unwrap();
-    let page = reopened
-        .workspace(&WorkspaceQuery::default())
-        .await
-        .unwrap();
-    for (number, timestamp) in [
-        (
-            one["id"].as_i64().unwrap(),
-            left["readAtMillis"].as_i64().unwrap(),
-        ),
-        (
-            two["id"].as_i64().unwrap(),
-            second["readAtMillis"].as_i64().unwrap(),
-        ),
-    ] {
-        let entry = page
-            .items
-            .iter()
-            .find(|i| i.id == format!("n:{number}"))
-            .unwrap();
-        assert_eq!(entry.read_at_millis, Some(timestamp));
-        assert_eq!(entry.status, "read");
-    }
-    reopened.close().await;
+    read_cases::assert_read_history(
+        &f.path,
+        [
+            (
+                one["id"].as_i64().unwrap(),
+                left["readAtMillis"].as_i64().unwrap(),
+            ),
+            (
+                two["id"].as_i64().unwrap(),
+                second["readAtMillis"].as_i64().unwrap(),
+            ),
+        ],
+    )
+    .await;
 }
+
+#[path = "support/workspace_read.rs"]
+mod read_cases;
 
 // Whole source-action rows, not just status: read must never fabricate an answer or
 // close/cancel a request or its delivery. Only the disposable fixture is inspected.
@@ -596,8 +670,7 @@ async fn owner_read_preserves_pending_answered_closed_actions_and_atomic_cleanup
     {
         let mut expected = old.clone();
         expected["readAtMillis"] = new["readAtMillis"].clone();
-        // Existing workspace projection represents typed Producer events as notifications;
-        // their actual lifecycle/question payload is checked by action_snapshot below.
+        // Typed form lifecycle remains pending/closed independently of read status.
         if expected["status"] == "unread" {
             expected["status"] = json!("read");
         }
@@ -611,7 +684,10 @@ async fn owner_read_preserves_pending_answered_closed_actions_and_atomic_cleanup
     )
     .await
     .unwrap();
-    assert_eq!(cleanup, vec!["read", "answered", "obsolete"]);
+    assert_eq!(
+        cleanup,
+        vec!["read", "answered", "read", "read", "obsolete"]
+    );
     for item in after["items"].as_array().unwrap() {
         f.mark(item["id"].as_str().unwrap()).await;
     }

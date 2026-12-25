@@ -123,8 +123,8 @@
             </div>
           </div>
           <p class="muted feed-note">
-            Сохранённые вопросы OpenCode показаны первыми, затем уведомления — от новых к старым.
-            Просмотр не отмечает их прочитанными.
+            Сохранённые обращения показаны от новых к старым. Фильтр «Нужен ответ» показывает
+            вопросы. Просмотр не отмечает их прочитанными.
           </p>
           <p class="banner subtle">
             Сохранённые обращения можно явно отметить прочитанными, если экземпляр поддерживает эту
@@ -155,9 +155,12 @@
               <article class="card entry" [class.needs-answer]="entry.status === 'pending'">
                 <div class="entry-heading">
                   <div class="entry-meta">
-                    <span class="kind">{{ kindLabel(entry.kind) }}</span><span>{{
-                      entry.source
-                    }}</span>
+                    <span class="kind">{{ kindLabel(entry.kind) }}</span><span
+                      >{{ entry.source }}
+                      @if (entry.sourceId) {
+                        · #{{ entry.sourceId }}
+                      }
+                    </span>
                     @if (entry.createdAtMillis) {
                       <time>{{ entry.createdAtMillis | date: 'dd.MM.yyyy, HH:mm' }}</time>
                     }
@@ -167,6 +170,16 @@
                   }}</span>
                 </div>
                 <h2>{{ entry.title }}</h2>
+                @if (entry.sessionTitle || entry.sessionId || entry.projectId) {
+                  <div class="entry-meta entry-context" aria-label="Контекст обращения">
+                    @if (entry.sessionTitle || entry.sessionId) {
+                      <span>Сессия: {{ entry.sessionTitle || entry.sessionId }}</span>
+                    }
+                    @if (entry.projectId) {
+                      <span>Проект: {{ entry.projectId }}</span>
+                    }
+                  </div>
+                }
                 <p class="preview">{{ entry.message }}</p>
                 @if (entry.readAtMillis && entry.status !== 'read') {
                   <p class="muted">
@@ -188,12 +201,85 @@
                 <details>
                   <summary>Полный текст и адрес обращения</summary>
                   <p class="message">{{ entry.message }}</p>
+                  @if (entry.questionFields?.length) {
+                    <section aria-label="Сохранённые поля вопроса">
+                      <h3>Что спрашивает источник</h3>
+                      <p class="muted">
+                        Сохранённые поля и варианты ответа. Здесь показан вопрос, а не форма
+                        отправки ответа.
+                      </p>
+                      <ol class="question-fields">
+                        @for (field of entry.questionFields ?? []; track $index) {
+                          <li>
+                            <strong>{{ field.title }}</strong>
+                            <p class="muted">
+                              {{ fieldTypeLabel(field.type) }} ·
+                              {{ field.required ? 'Обязательно' : 'Необязательно' }}
+                            </p>
+                            @if (field.description) {
+                              <p class="message">{{ field.description }}</p>
+                            }
+                            @if (field.options?.length) {
+                              <ul>
+                                @for (option of field.options ?? []; track $index) {
+                                  <li>
+                                    <span>{{ option.label }}</span>
+                                    @if (option.description) {
+                                      <p class="message">{{ option.description }}</p>
+                                    }
+                                  </li>
+                                }
+                              </ul>
+                            }
+                            @if (field.allowCustom) {
+                              <p class="muted">Источник допускает свой вариант текстом.</p>
+                            }
+                          </li>
+                        }
+                      </ol>
+                    </section>
+                  }
                   <dl>
                     <dt>Обращение</dt>
                     <dd>{{ entry.id }}</dd>
+                    <dt>Источник</dt>
+                    <dd>
+                      {{ entry.source }}
+                      @if (entry.sourceId) {
+                        · #{{ entry.sourceId }}
+                      }
+                    </dd>
+                    @if (entry.projectId) {
+                      <dt>Проект</dt>
+                      <dd>{{ entry.projectId }}</dd>
+                    }
+                    @if (entry.sessionTitle) {
+                      <dt>Название сессии</dt>
+                      <dd>{{ entry.sessionTitle }}</dd>
+                    }
                     @if (entry.sessionId) {
                       <dt>Сессия</dt>
                       <dd>{{ entry.sessionId }}</dd>
+                    }
+                    @if (entry.executionId) {
+                      <dt>Выполнение</dt>
+                      <dd>{{ entry.executionId }}</dd>
+                    }
+                    @if (entry.messageId) {
+                      <dt>Сообщение источника</dt>
+                      <dd>{{ entry.messageId }}</dd>
+                    }
+                    @if (entry.requestId) {
+                      <dt>Вопрос источника</dt>
+                      <dd>{{ entry.requestId }}</dd>
+                    }
+                    @if (entry.createdAtMillis) {
+                      <dt>Создано</dt>
+                      <dd>{{ entry.createdAtMillis | date: 'dd.MM.yyyy, HH:mm:ss' }}</dd>
+                    }
+                    @if (entry.readAtMillis) {
+                      <dt>Отмечено прочитанным</dt>
+                      <dd>{{ entry.readAtMillis | date: 'dd.MM.yyyy, HH:mm:ss' }}</dd>
                     }
                   </dl>
                 </details>

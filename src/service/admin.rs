@@ -76,10 +76,10 @@ pub fn prepare_grant(
     output
         .write_all(html.as_bytes())
         .map_err(|_| ServiceError::Unavailable)?;
-    secrets.set(
+    Ok(secrets.set(
         &format!("admin-grant:{origin}"),
         &serde_json::to_string(&grant).map_err(|_| ServiceError::Unavailable)?,
-    )
+    )?)
 }
 
 /// Let the local helper remove its private form as soon as the browser consumes it.
@@ -335,18 +335,18 @@ async fn lock<S: SecretStore + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use {super::*, crate::secrets::SecretStoreError};
     #[derive(Clone, Default)]
     struct Memory(Arc<Mutex<HashMap<String, String>>>);
     impl SecretStore for Memory {
-        fn get(&self, name: &str) -> Result<Option<String>, ServiceError> {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretStoreError> {
             Ok(self.0.lock().unwrap().get(name).cloned())
         }
-        fn set(&self, name: &str, value: &str) -> Result<(), ServiceError> {
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretStoreError> {
             self.0.lock().unwrap().insert(name.into(), value.into());
             Ok(())
         }
-        fn delete(&self, name: &str) -> Result<(), ServiceError> {
+        fn delete(&self, name: &str) -> Result<(), SecretStoreError> {
             self.0.lock().unwrap().remove(name);
             Ok(())
         }

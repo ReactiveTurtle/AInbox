@@ -195,7 +195,7 @@ impl InboxRepository for SqliteInbox {
     ) -> Result<InboxPage, ServiceError> {
         let inbox = consumer.inbox.clone();
         self.call(move |connection| {
-        let mut statement = connection.prepare("SELECT n.*,p.name AS source FROM notifications n JOIN consumers p ON p.id=n.publisher_id WHERE p.inbox=?1 AND n.id>?2 AND (?4 OR (n.superseded_at_millis IS NULL AND NOT EXISTS(SELECT 1 FROM text_requests r WHERE r.notification_id=n.id AND r.status IN ('applied','rejected','cancelled')) AND NOT EXISTS(SELECT 1 FROM choice_requests r WHERE r.notification_id=n.id AND r.status IN ('applied','rejected','cancelled')))) ORDER BY n.id LIMIT ?3").map_err(unavailable)?;
+        let mut statement = connection.prepare("SELECT n.*,p.name AS source FROM notifications n JOIN consumers p ON p.id=n.publisher_id WHERE p.inbox=?1 AND n.id>?2 AND (?4 OR (n.read_at_millis IS NULL AND n.superseded_at_millis IS NULL AND NOT EXISTS(SELECT 1 FROM text_requests r WHERE r.notification_id=n.id AND r.status IN ('applied','rejected','cancelled')) AND NOT EXISTS(SELECT 1 FROM choice_requests r WHERE r.notification_id=n.id AND r.status IN ('applied','rejected','cancelled')))) ORDER BY n.id LIMIT ?3").map_err(unavailable)?;
         let mut items = statement.query_map(params![inbox, after, limit+1, include_inactive], |row| entry(row, row.get("source")?)).map_err(unavailable)?.collect::<Result<Vec<_>, _>>().map_err(unavailable)?;
         let next_after = if items.len() > limit as usize {
             items.truncate(limit as usize);
@@ -273,7 +273,7 @@ pub(super) fn enqueue_cleanup(
     notification: i64,
     answered: bool,
 ) -> Result<(), ServiceError> {
-    tx.execute("INSERT INTO telegram_cleanup_requests(notification_id,reason) SELECT n.id,?2 FROM notifications n WHERE n.id=?1 AND (n.completion_idle_id IS NOT NULL OR EXISTS(SELECT 1 FROM text_requests r WHERE r.notification_id=n.id)) ON CONFLICT(notification_id) DO UPDATE SET reason=CASE WHEN excluded.reason='answered' THEN 'answered' ELSE telegram_cleanup_requests.reason END",
+    tx.execute("INSERT INTO telegram_cleanup_requests(notification_id,reason) SELECT n.id,?2 FROM notifications n WHERE n.id=?1 ON CONFLICT(notification_id) DO UPDATE SET reason=CASE WHEN excluded.reason='answered' THEN 'answered' ELSE telegram_cleanup_requests.reason END",
         params![notification, if answered { "answered" } else { "read" }]).map_err(unavailable)?;
     Ok(())
 }

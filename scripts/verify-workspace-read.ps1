@@ -7,7 +7,7 @@ $output = Join-Path $root ('artifacts/workspace-read/ITR086-ownerread-b/run-' + 
 [void][IO.Directory]::CreateDirectory($output)
 $saved = @{}
 foreach ($name in @('CARGO_TARGET_DIR','CARGO_BUILD_BUILD_DIR','AINBOX_TEST_DATABASE_URL','AINBOX_ALLOW_COMPLETION_MODEL_CALLS','AINBOX_UI_TEST_OUTPUT','AINBOX_UI_TEST_ASSETS','AINBOX_UI_TEST_PLAYWRIGHT','AINBOX_UI_TEST_CANDIDATE_SHA256')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
-$owned = @('src/service/workspace.rs','src/sqlite/workspace.rs','src/postgres/workspace.rs','tests/workspace_http.rs','tests/workspace_sqlite.rs')
+$owned = @('src/service/workspace.rs','src/sqlite/workspace.rs','tests/workspace_http.rs','tests/workspace_sqlite.rs')
 $result = [ordered]@{ session=$env:BOY_SCOUT_VERIFY_SESSION; started=[DateTimeOffset]::UtcNow.ToString('o'); phases=@(); status='failed' }
 function Get-SourceHashes {
     $files = @(& git -C $root ls-files --cached --others --exclude-standard | Sort-Object -Unique | Where-Object { $_ -match '\.(rs|toml|lock|sql|ps1|cjs|mjs|ts|html|scss|json)$' })

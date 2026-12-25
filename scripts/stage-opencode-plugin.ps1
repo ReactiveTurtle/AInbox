@@ -34,9 +34,11 @@ try {
     foreach ($file in @('package.json', 'package-lock.json', 'src/index.mjs', 'src/completion-bridge.mjs',
         'src/completion-source.mjs', 'src/event-publisher.mjs', 'src/provider-http.mjs',
         'src/registration.mjs', 'src/secret-store.mjs', 'src/watch-rpc.mjs',
-        'src/watch-contract.mjs', 'src/watch-controller.mjs', 'src/tui.tsx',
+        'src/watch-contract.mjs', 'src/watch-controller.mjs', 'src/watch-menu.mjs',
+        'src/global-watch.mjs', 'src/tui.tsx',
         'src/initialization-diagnostic.mjs', 'src/action-bridge.mjs', 'src/action-provider.mjs',
-        'src/native-new-task.mjs')) {
+        'src/native-new-task.mjs', 'src/native-question-client.mjs', 'src/question-bridge.mjs',
+        'src/question-normalizer.mjs', 'src/native-answer-question.mjs')) {
         [IO.File]::Copy((Join-Path $source $file), (Join-Path $package $file))
     }
 
@@ -68,10 +70,14 @@ try {
     $scope = Join-Path $modules '@napi-rs'
     $moduleEntries = @(Get-ChildItem -LiteralPath $modules -Force)
     $scopeEntries = @(Get-ChildItem -LiteralPath $scope -Force)
-    if ($moduleEntries.Count -ne 1 -or $moduleEntries[0].Name -cne '@napi-rs' -or
+    $opencodeEntries = @(Get-ChildItem -LiteralPath (Join-Path $modules '@opencode') -Force)
+    $schemaEntries = @(Get-ChildItem -LiteralPath (Join-Path $modules '@standard-schema') -Force)
+    if ((($moduleEntries.Name | Sort-Object) -join ',') -cne '@napi-rs,@opencode,@standard-schema,effect' -or
         (($scopeEntries.Name | Sort-Object) -join ',') -cne 'keyring,keyring-win32-x64-msvc' -or
+        (($opencodeEntries.Name | Sort-Object) -join ',') -cne 'client,protocol,schema' -or
+        $schemaEntries.Count -ne 1 -or $schemaEntries[0].Name -cne 'spec' -or
         -not (Test-Path -LiteralPath (Join-Path $scope 'keyring-win32-x64-msvc/keyring.win32-x64-msvc.node') -PathType Leaf)) {
-        throw 'Unexpected production dependency layout; expected only keyring and its Windows x64 addon.'
+        throw 'Unexpected production dependency layout; expected locked keyring and official OpenCode client tree.'
     }
 
     # Same-volume rename refuses an existing destination, including after the early check.

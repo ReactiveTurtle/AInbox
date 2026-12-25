@@ -1,19 +1,19 @@
 use super::{SqliteInbox, inbox::enqueue_cleanup, unavailable};
 use crate::{
     consumers::{
-        ConsumerInboxEntry, ConsumerInboxPage, ConsumerItemState, CreatedInboxClient,
-        GrantableInbox, InboxClient, InboxClientInfo, InboxGrant, InboxSource,
-        actions::{ActionKind, ActionReceipt, ConsumerActionDraft, PublishedAction},
+        ConsumerInboxEntry, ConsumerInboxPage, CreatedInboxClient, GrantableInbox, InboxClient,
+        InboxClientInfo, InboxGrant, InboxSource,
+        actions::{ActionReceipt, ConsumerActionDraft, PublishedAction},
     },
-    inbox::single_line,
-    integrations::events::{Completion, SourceReference},
     service::{
         ServiceError, admin::now, consumer_admin::ConsumerAdminRepository,
         consumers::ConsumerRepository, generate_token, token_hash,
     },
 };
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
-use std::collections::{BTreeMap, HashSet};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::collections::BTreeMap;
+mod projection;
+use projection::decode;
 
 impl SqliteInbox {
     /// Privileged internal owner operation. No public consumer/source route invokes it.
@@ -25,7 +25,7 @@ impl SqliteInbox {
         self.create_inbox_client_admission(None, name, grants).await
     }
 
-    async fn create_inbox_client_admission(
+    pub(crate) async fn create_inbox_client_admission(
         &self,
         request_id: Option<&str>,
         name: &str,
@@ -55,12 +55,9 @@ impl SqliteInbox {
                     return Err(ServiceError::Conflict);
                 }
             }
-            let name = name.trim();
-            if !single_line(name, 120) {
-                return Err(ServiceError::Invalid(
-                    "Client name must contain 1-120 characters without controls",
-                ));
-            }
+            let name = ainbox_domain::consumers::ConsumerName::parse(&name).map_err(|_| {
+                ServiceError::Invalid("Client name must contain 1-120 characters without controls")
+            })?;
             validate_grants(&grants)?;
             verify_inboxes(&tx, &grants)?;
             // Never generate/recover a secret on an admitted repeat.
@@ -68,7 +65,7 @@ impl SqliteInbox {
             let id: i64 = tx
                 .query_row(
                     include_str!("insert_inbox_client.sql"),
-                    params![name, token_hash(&token), now()],
+                    params![name.as_str(), token_hash(&token), now()],
                     |row| row.get(0),
                 )
                 .map_err(unavailable)?;
@@ -210,11 +207,6 @@ impl ConsumerAdminRepository for SqliteInbox {
 }
 
 impl ConsumerRepository for SqliteInbox {
-    async fn register_inbox_client(&self, name: &str) -> Result<CreatedInboxClient, ServiceError> {
-        // Reuse atomic creation, never privileged caller-supplied grants/admission.
-        self.create_inbox_client_admission(None, name, &[]).await
-    }
-
     async fn inbox_client_info(
         &self,
         client: &InboxClient,
@@ -371,17 +363,14 @@ impl ConsumerRepository for SqliteInbox {
 }
 
 fn validate_grants(grants: &[InboxGrant]) -> Result<(), ServiceError> {
-    let mut seen = HashSet::new();
-    if grants.iter().any(|grant| {
-        grant.inbox.trim().is_empty()
-            || !single_line(&grant.inbox, 120)
-            || !seen.insert(&grant.inbox)
-    }) {
-        return Err(ServiceError::Invalid(
+    ainbox_domain::consumers::owner::validate_grant_names(
+        grants.iter().map(|grant| grant.inbox.as_str()),
+    )
+    .map_err(|_| {
+        ServiceError::Invalid(
             "Inbox grants must be unique exact nonblank 1-120 character names without controls",
-        ));
-    }
-    Ok(())
+        )
+    })
 }
 
 fn verify_inboxes(connection: &Connection, grants: &[InboxGrant]) -> Result<(), ServiceError> {
@@ -451,77 +440,4 @@ pub(super) fn entries(
         .map_err(unavailable)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(unavailable)
-}
-
-fn decode(row: &Row<'_>) -> rusqlite::Result<ConsumerInboxEntry> {
-    let question_json: Option<String> = row.get("question")?;
-    let question = question_json
-        .map(|json| {
-            serde_json::from_str(&json).map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    row.as_ref().column_index("question").unwrap_or(0),
-                    rusqlite::types::Type::Text,
-                    Box::new(error),
-                )
-            })
-        })
-        .transpose()?;
-    let source_json: Option<String> = row.get("source_ref")?;
-    let source_ref = if let Some(json) = source_json {
-        Some(serde_json::from_str(&json).map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(
-                row.as_ref().column_index("source_ref").unwrap_or(0),
-                rusqlite::types::Type::Text,
-                Box::new(error),
-            )
-        })?)
-    } else {
-        let session_id: Option<String> = row.get("session_id")?;
-        let message_id: Option<String> = row.get("completion_message_id")?;
-        if session_id.is_some() || message_id.is_some() {
-            Some(SourceReference {
-                session_id,
-                message_id,
-                ..Default::default()
-            })
-        } else {
-            None
-        }
-    };
-    let active: bool = row.get("active")?;
-    let completion = row
-        .get::<_, Option<bool>>("completion")?
-        .filter(|value| *value)
-        .map(|_| Completion {});
-    let mut available_actions = Vec::new();
-    if active && row.get::<_, bool>("action_ready")? {
-        if completion.is_some() && row.get::<_, bool>("can_create_task")? {
-            available_actions.push(ActionKind::NewTask);
-        }
-        if question.is_some() && row.get::<_, bool>("can_answer_questions")? {
-            available_actions.push(ActionKind::AnswerQuestion);
-        }
-    }
-    Ok(ConsumerInboxEntry {
-        id: row.get("id")?,
-        source: InboxSource {
-            id: row.get("source_id")?,
-            name: row.get("source_name")?,
-        },
-        title: row.get("title")?,
-        message: row.get("message")?,
-        source_ref,
-        created_at_millis: row.get("created_at_millis")?,
-        read_at_millis: row.get("read_at_millis")?,
-        state: if active {
-            ConsumerItemState::Active
-        } else {
-            ConsumerItemState::Inactive
-        },
-        can_mark_read: row.get("can_mark_read")?,
-        question,
-        completion,
-        session_title: row.get("session_title")?,
-        available_actions,
-    })
 }

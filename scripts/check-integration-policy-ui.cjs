@@ -16,7 +16,6 @@ const { chromium } = require(process.argv[2]);
   fs.mkdirSync(output, { recursive: true });
   const name = 'Источник <img src=x onerror="window.injected=true">';
   const rows = [1, 2].map(id => ({ id, name, includeChildSessions: false, revision: 0 }));
-  const completion = {enabled:true,revision:0,enabledSinceMillis:0};
   const token = `ainbox_${'a'.repeat(64)}`; // Synthetic fixture only. Never persist in artifacts.
   const clients = [], writes = [], requests = [], checks = [], external = [], errors = [], logs = [];
   let origin, page, browserServer, browserPid, stage = 'prepare', unlocked = false;
@@ -44,7 +43,6 @@ const { chromium } = require(process.argv[2]);
           if (url.pathname === '/admin/consumer-inboxes') return json(200, [{ inbox: 'fixture_inbox', sources: [{ id: 1, name: 'Fixture' }] }]);
           if (url.pathname === '/admin/consumers') return json(consumerListStatus, clients);
           if (url.pathname === '/admin/producers') return json(200, []);
-          if (url.pathname === '/admin/completion-policy') return json(200, completion);
           if (url.pathname === '/admin/integrations') {
             const snapshot = structuredClone(listOverride === undefined ? rows : listOverride);
             if (holdList) { holdList = false; releaseList = () => json(listStatus, snapshot); return; }

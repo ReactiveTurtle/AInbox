@@ -17,11 +17,7 @@ $ownedFiles = @(
     'src/sqlite/consumers.rs', 'src/sqlite/events.rs', 'src/sqlite/integrations.rs', 'src/sqlite/tests.rs',
     'src/screenshots.rs', 'src/lib.rs', 'src/main.rs', 'src/service.rs', 'src/service/cli.rs', 'src/service/http/openapi.rs',
     'tests/inbox_sqlite.rs', 'tests/integrations_sqlite.rs', 'tests/integration_events_sqlite.rs',
-    'tests/consumer_inbox_sqlite.rs', 'tests/consumer_admin_sqlite.rs', 'tests/support/sqlite_fixture.rs', 'tests/core_runtime.rs', 'tests/inbox_http.rs', 'tests/service_logging_cli.rs',
-    'tests/choices_postgres.rs', 'tests/completion_attachments_postgres.rs', 'tests/completion_live.rs',
-    'tests/completion_postgres.rs', 'tests/delivery.rs', 'tests/inbox_postgres.rs', 'tests/inbox_terminal_postgres.rs',
-    'tests/native_permissions_live.rs', 'tests/native_permissions_postgres.rs', 'tests/telegram_cleanup.rs',
-    'tests/telegram_connection_live.rs', 'tests/telegram_postgres.rs', 'tests/text_workflow.rs'
+    'tests/consumer_inbox_sqlite.rs', 'tests/consumer_admin_sqlite.rs', 'tests/support/sqlite_fixture.rs', 'tests/core_runtime.rs', 'tests/inbox_http.rs', 'tests/service_logging_cli.rs'
 )
 $policyFiles = @('src/integrations.rs', 'src/service/integration_admin.rs', 'src/service/core.rs', 'src/sqlite/migrations.rs', 'tests/integration_policy_sqlite.rs')
 $ownedFiles += $policyFiles

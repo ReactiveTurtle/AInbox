@@ -15,7 +15,10 @@ const observeHover = process.argv.includes("--observe-hover");
 const diagnostic = process.argv.includes("--diagnose-hover") || observeHover;
 const rendererProbe = process.argv.includes("--renderer-probe");
 const readOnly = process.argv.includes("--read-only");
+const completionPopups = process.argv.includes("--completion-popups");
 const repo = fileURLToPath(new URL("../", import.meta.url));
+const packageIndex = process.argv.indexOf("--package-root");
+const sourcePackage = packageIndex < 0 ? join(repo, "integrations/opencode") : resolve(process.argv[packageIndex + 1]);
 const root = await mkdtemp(join(process.env.LOCALAPPDATA, "Temp/opencode/ainbox-hover-"));
 const quote = value => String(value).replaceAll("'", "''");
 execFileSync("pwsh", ["-NoProfile", "-Command", `$ErrorActionPreference='Stop'
@@ -50,8 +53,8 @@ try {
   for (const name of ["home", "config", "data", "cache", "state", "db", "log"])
     assert.ok(normalize(command(["debug", "paths", name]).trim()).startsWith(normalize(root) + "\\"));
   const hashes = {};
-  for (const name of ["tui.tsx", "watch-rpc.mjs", "watch-contract.mjs", "watch-controller.mjs"]) {
-    const source = join(repo, "integrations/opencode/src", name);
+  for (const name of ["tui.tsx", "watch-rpc.mjs", "watch-contract.mjs", "watch-controller.mjs", "watch-menu.mjs"]) {
+    const source = join(sourcePackage, "src", name);
     await copyFile(source, join(pkg, "src", name));
     hashes[name] = createHash("sha256").update(await readFile(source)).digest("hex");
   }
@@ -69,11 +72,11 @@ try {
         status: state().status, route: ctx.ui.router.current().type,
       }));
       createEffect(audit);`);
-    const handlers = "onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)}";
+    const handlers = "onMouseOver={() => setHovered(true)} onMouseOut={() => { sessionPressed = false; setHovered(false); }}";
     assert.ok(text.includes(handlers));
     text = text.replace(handlers, `onMouseMove={() => { observed.move++; audit(); }}
           onMouseOver={() => { observed.over++; setHovered(true); audit(); }}
-          onMouseOut={() => { observed.out++; setHovered(false); audit(); }}`);
+           onMouseOut={() => { observed.out++; sessionPressed = false; setHovered(false); audit(); }}`);
     await writeFile(file, text);
   }
   await writeFile(join(pkg, "package.json"), JSON.stringify({ name: "ainbox-hover-fixture", type: "module", exports: { ".": "./index.mjs", "./tui": "./src/tui.tsx" } }));
@@ -82,11 +85,15 @@ import { Rpc } from "@opencode/plugin/rpc";
 import { Watch } from "./src/watch-rpc.mjs";
 const Probe=Rpc.define({id:"ainbox.hover_probe",methods:{stats:{input:{type:"object",additionalProperties:false},output:{type:"object",properties:{gets:{type:"integer"},sets:{type:"integer"}},required:["gets","sets"],additionalProperties:false}}},events:{}});
 export default Plugin.define({id:"ainbox-hover-fixture",async setup(ctx){
- let gets=0,sets=0;
+ let gets=0,sets=0,mode="inherit",globalEnabled=true,revision=0,globalRevision=0;
+ const watch=sessionID=>({sessionID,mode,globalEnabled,enabled:mode==="on"||(mode==="inherit"&&globalEnabled),revision,enabledSinceMillis:mode==="off"||(mode==="inherit"&&!globalEnabled)?null:0});
+ const policy=sessionID=>({sessionID,enabled:globalEnabled,revision:globalRevision,enabledSinceMillis:globalEnabled?0:null});
  const first=await ctx.rpc.register(Watch,{
-   getWatch:async input=>{gets++;return {sessionID:input.sessionID,mode:"inherit",globalEnabled:true,enabled:true,revision:0,enabledSinceMillis:0};},
+   getWatch:async input=>{gets++;return watch(input.sessionID);},
+   getGlobalWatch:async input=>{gets++;return policy(input.sessionID);},
+   setGlobalWatch:async(input,context)=>{sets++;if(!${completionPopups})return context.error("unavailable","Fixture is read-only",{sessionID:input.sessionID});if(input.expectedRevision!==globalRevision)throw new Error("Conflict");globalEnabled=input.enabled;globalRevision++;return policy(input.sessionID);},
    setWatch:async(input,context)=>{sets++;return context.error("unavailable","Fixture is read-only",{sessionID:input.sessionID});},
-   setWatchMode:async(input,context)=>{sets++;return context.error("unavailable","Fixture is read-only",{sessionID:input.sessionID});}
+   setWatchMode:async(input,context)=>{sets++;if(!${completionPopups})return context.error("unavailable","Fixture is read-only",{sessionID:input.sessionID});if(input.expectedRevision!==revision)throw new Error("Conflict");mode=input.mode;revision++;return watch(input.sessionID);}
  });
  const second=await ctx.rpc.register(Probe,{stats:async()=>({gets,sets})});
  ${rendererProbe ? `const {writeFileSync}=await import("node:fs");
@@ -154,18 +161,22 @@ Set-Location '${quote(project)}'
 exit $LASTEXITCODE
 `);
   console.log(`Private hover terminal: ${title}; evidence: ${root}${observeHover ? "; move over label, leave it, then close this terminal; no automatic input" : manualFocus ? "; click its title once to activate" : ""}`);
-  execFileSync("pwsh", ["-NoProfile", "-File", join(repo, "scripts/check-watch-hover-window.ps1"), "-LaunchScript", launch, "-Directory", project, "-Title", title, "-Output", root, ...(manualFocus ? ["-ManualFocus"] : []), ...(observeHover ? ["-ObserveOnly"] : []), ...(readOnly ? ["-ReadOnly"] : [])], { stdio: "pipe", timeout: manualFocus || observeHover ? 0 : 90000 });
+  execFileSync("pwsh", ["-NoProfile", "-File", join(repo, "scripts/check-watch-hover-window.ps1"), "-LaunchScript", launch, "-Directory", project, "-Title", title, "-Output", root, ...(manualFocus ? ["-ManualFocus"] : []), ...(observeHover ? ["-ObserveOnly"] : []), ...(readOnly ? ["-ReadOnly"] : []), ...(completionPopups ? ["-CompletionPopups"] : [])], { stdio: "pipe", timeout: manualFocus || observeHover ? 0 : 90000 });
   const window = JSON.parse(await readFile(join(root, "window-receipt.json"), "utf8"));
   assert.equal(window.status, "passed");
-  if (readOnly) assert.equal(window.renderedControl, true);
+  if (completionPopups) {
+    assert.equal(window.sessionPopup,true);assert.equal(window.globalPopup,true);
+    const final=(await request("/api/rpc/ainbox.watch/getWatch","POST",{input:{sessionID}})).output;
+    assert.equal(final.mode,"off");assert.equal(final.globalEnabled,true);assert.equal(final.enabled,false);
+  } else if (readOnly) assert.equal(window.renderedControl, true);
   else {
     assert.ok(window.changedHoverPixels > 20);
     assert.equal(window.changedAfterLeavePixels, 0);
   }
   const counters = (await stats()).output;
-  assert.ok(counters.gets >= 1); assert.equal(counters.sets, 0);
+   assert.ok(counters.gets >= 1); assert.equal(counters.sets, completionPopups ? 4 : 0);
   result.counters = counters; result.window = window;
-  result.checks.push(readOnly
+   result.checks.push(completionPopups ? "held press/release opens stable session/global popups; Escape/current Enter do not write; mouse and arrow/Enter selection change both policies with exactly four SETs; palette opening unverified" : readOnly
     ? "actual production TUI control rendered in private native Terminal; zero mouse/keyboard input and setWatch calls"
     : "actual native Terminal pointer move changes checkbox pixels; leave restores baseline; hover never calls setWatch");
   result.status = "passed";

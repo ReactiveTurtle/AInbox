@@ -1,10 +1,8 @@
 //! Disposable actual SQLite + HTTP core owner surface; memory OS-store fixture only.
 use ainbox::{
-    secrets::SecretStore,
-    service::{
-        InboxService, ServiceError, admin::prepare_grant, core, http,
-        owner_accounts::OwnerAccountRepository,
-    },
+    bootstrap,
+    secrets::{SecretStore, SecretStoreError},
+    service::{InboxService, admin::prepare_grant, http, owner_accounts::OwnerAccountRepository},
     sqlite::SqliteInbox,
 };
 use reqwest::{Client, RequestBuilder, Response};
@@ -21,14 +19,14 @@ const PASSWORD: &str = "fixture owner password";
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<HashMap<String, String>>>);
 impl SecretStore for Memory {
-    fn get(&self, name: &str) -> Result<Option<String>, ServiceError> {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretStoreError> {
         Ok(self.0.lock().unwrap().get(name).cloned())
     }
-    fn set(&self, name: &str, value: &str) -> Result<(), ServiceError> {
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().insert(name.into(), value.into());
         Ok(())
     }
-    fn delete(&self, name: &str) -> Result<(), ServiceError> {
+    fn delete(&self, name: &str) -> Result<(), SecretStoreError> {
         self.0.lock().unwrap().remove(name);
         Ok(())
     }
@@ -63,7 +61,7 @@ impl Fixture {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         // Exactly the owner composition used by actual serve-core, not a legacy mock.
         let router = http::core_router(InboxService::new(db.clone()))
-            .merge(core::owner_routes(db.clone(), secrets.clone(), origin.clone()).unwrap());
+            .merge(bootstrap::owner_routes(db.clone(), secrets.clone(), origin.clone()).unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())

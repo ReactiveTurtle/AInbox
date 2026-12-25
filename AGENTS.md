@@ -94,8 +94,8 @@ Consumer → AInbox → API исходного Producer: адресные отв
 - Язык — Rust. В первом срезе используются reqwest, serde/serde_json и минимальный
   Tokio runtime; для SSE — eventsource-stream и futures-util. Точные зависимости
   фиксирует `Cargo.lock`. Для HTTP согласован Axum, для целевой SQLite —
-  rusqlite через tokio-rusqlite вместо SQLx. SQLx допустим для отдельного
-  legacy PostgreSQL-режима, не как зависимость новой SQLite core-сборки.
+  rusqlite через tokio-rusqlite вместо SQLx. Старый PostgreSQL/SQLx runtime удалён
+  по решению владельца; рабочие БД и исторические SQL-миграции сохраняются.
   При замене драйвера сохранять существующие SQL-миграции и проверяемую историю
   `_sqlx_migrations`/SHA384; не сбрасывать её и не подменять молча `user_version`.
   Пользователь согласовал переход с PostgreSQL на встроенную SQLite для локального приложения
@@ -235,6 +235,48 @@ Consumer → AInbox → API исходного Producer: адресные отв
 
 ## Команды существующего проекта
 
+- Rust quality gate: `scripts/verify-rust-quality.ps1 -CompactDebug` только под
+  общей invoke-verify блокировкой с уникальным SessionId. Проверяет настоящие
+  Clippy positive/negative fixtures, архитектурную границу source-neutral model
+  (dev-only arch-lint0.13.1, parse errors запрещены), файлы500/функции100/
+  вложенность5/аргументы7 с явным no-growth baseline, fmt/строгий Clippy/
+  workspace tests/build. Применять для Rust-изменений; runtime-проверки сценария
+  остаются обязательными и не заменяются линтерами. Не повышать budgets и не
+  обновлять baseline автоматически ради зелёной проверки. CompactDebug снижает
+  символы и отключает incremental, не тесты/debug assertions. Exe/PDB/receipts
+  сохраняются, owning cache очищается в finally. Документированные пороги,
+  ограниченность AST/SOLID и проверенное продолжение — docs/rust-quality.md.
+  При полном C: только явно согласованное временное сохранение exe/PDB в
+  D:\AInbox-verification-recovery\<GUID> через -PreservationDirectory; это не
+  разрешение переносить/чистить внешние targets или рабочий каталог. См.
+  docs/build-cache-cleanup.md и scripts/verify-cache-low-space.ps1.
+
+- Контекст личного Inbox и read-only поля вопросов:
+  `scripts/verify-inbox-context.ps1 -FormatOwned -PlaywrightModule '<installed-playwright>'`
+  только под общей invoke-verify блокировкой с уникальным SessionId. Disposable
+  actual Rust/SQLite/owner login + свежий Angular/видимый maximized Chrome,
+  common menu/auth/возврат, exact context/full text, no auto-read/actions и own
+  restart. `-BackendOnly` — лишь HTTP/SQLite. Полный прогон также fmt/Clippy/
+  workspace/build, source hashes, сохранение core/UI/PDB и finally cleanup.
+  Без рабочего install, Bot/native/model и реальных credentials. Контракт —
+  docs/workspace.md; отметка прочтения и отправка ответов не расширяются этим срезом.
+
+- Экспериментальный Telegram hub/device transport: `scripts/verify-telegram-multi-device.ps1
+  -FormatOwned` только под общей invoke-verify блокировкой с уникальным SessionId.
+  Два disposable core HTTP/SQLite и local adapter journal, один hub/fake Bot/native;
+  отдельные device keys/cursors, typed replies, offline/restart, ownership/no-replay.
+  Полный прогон включает question regression, fmt/Clippy/workspace/build, сохранение
+  exe/PDB и finally cleanup choices-target. `-TargetedOnly` — лишь multi-device
+  runtime checks. Не устанавливает пакет и не переключает рабочего бота.
+  Контракт/owner CLI/ограничения — `docs/telegram-multi-device-proposal.md`.
+
+- Очистка Telegram-ответов/временных пояснений и корректная классификация getMe5xx:
+  `scripts/verify-telegram-identity.ps1 -FormatOwned` только через общую
+  `invoke-verify.ps1` блокировку с уникальным SessionId. Disposable HTTP/SQLite и
+  fake Bot/native; identity/questionFlow, fmt/Clippy/workspace/build, сохранение
+  exe/PDB и owning cleanup. Журнал адаптераv7, без миграций/доступа к core DB из
+  runtime адаптера. Команда не устанавливает пакет и не перезапускает рабочие сервисы.
+
 - UI прокрутки и явной инструкции локального доступа:
   `scripts/verify-workspace-scroll.ps1 -PlaywrightModule '<installed-playwright>'`
   и `scripts/verify-local-access-ui.ps1 -PlaywrightModule '<installed-playwright>'`
@@ -282,48 +324,37 @@ Consumer → AInbox → API исходного Producer: адресные отв
 - Форматирование: `cargo fmt --all -- --check`.
 - Статический анализ: `cargo clippy --workspace --all-targets --locked -- -D warnings`.
 - Тесты: `cargo test --workspace --locked`.
+- Проверка удаления PostgreSQL runtime: `scripts/verify-legacy-retirement.ps1`
+  только под общей invoke-verify блокировкой с новым SessionId. Full fmt/Clippy/
+  workspace tests/build и disposable SQLite core HTTP/restart/aliases, без рабочего
+  экземпляра/Bot/model/PostgreSQL. Опциональный `-Baseline '<directory>'` сравнивает
+  сохранённые до удаления migration hashes и Cargo.lock; без baseline не заявлять
+  проверку исторического побайтного сохранения. Ничего сам не устанавливает.
+- Native Windows background entry: `scripts/verify-native-background.ps1` под той
+  же блокировкой; own disposable state/OS credential, native HTTP/restart/single
+  owner и PE subsystem. Рабочие Run/Startup не меняются, Windows logoff/logon не
+  имитируется. Пакет подготовлен, владелец выбрал не устанавливать автозапуск.
 - Сквозная проверка текстовых workflow-запросов: `scripts/verify-text-workflow.ps1`
   через общую блокировку `boy-scout/scripts/invoke-verify.ps1` с уникальным SessionId.
-  `-Postgres` — только после явного согласия на выделенную `ainbox_test`; локальные
-  HTTP/Bot API fixtures и disposable TodoGraph smoke, без настоящих ответов/модели.
+  Локальные HTTP/Bot API fixtures и disposable TodoGraph smoke, без настоящих
+  ответов/модели. PostgreSQL-ветка удалена.
 - Проверки адресных обращений: `./scripts/verify-choices.ps1` (fmt/clippy/обычные тесты,
   отдельный `artifacts/choices-target`, без замены работающего debug exe).
-  `-Postgres` дополнительно запускает `tests/choices_postgres.rs` через собственный
-  защищённый профиль выделенной `ainbox_test`; применять только после явного согласия.
-  Не создавать БД/роль, не печатать DSN, не отправлять сообщения настоящим Telegram/OpenCode.
+  Не создаёт PostgreSQL БД/роль и не отправляет сообщения настоящим Telegram/OpenCode.
 - Angular UI: из корня `npm.cmd --prefix web ci`, затем
   `npm.cmd --prefix web run build`; форматирование —
-  `npm.cmd --prefix web run format:check`. Сборку отдаёт Rust через
-  `scripts/run-service.ps1`, отдельный Node.js runtime не нужен.
-- Локальное разрешение настроек Telegram без ручного ключа:
-  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/open-settings.ps1`.
-  Проверяет собственный процесс и открывает Chrome; сайт сам по себе не требует входа.
-- Изолированная проверка настроек Telegram с PostgreSQL/Windows Credential Manager:
-  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-telegram-settings.ps1`.
-  С `-PlaywrightModule '<путь к установленному playwright>'` — также видимый Chrome.
-  Использует только `ainbox_test` и локальный Bot API fixture, не настоящего бота.
-- Реальный PostgreSQL тест: `cargo test --locked --test inbox_postgres -- --ignored`
-  только с явно согласованным `AINBOX_TEST_DATABASE_URL`. Обычный прогон показывает
-  его ignored; это не подтверждение PostgreSQL persistence.
-- Безопасный ввод тестового PostgreSQL-подключения на Windows:
-  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-postgres.ps1`.
-  Требуется существующая выделенная тестовая БД/роль; скрипт их не создаёт,
-  соединение не сохраняет. Пароль не передавать агенту/в аргументах.
-- На настроенной Windows-машине `scripts/check-postgres.ps1 -UseLocalProfile`
-  использует собственный DPAPI-профиль AInbox без ручного ввода секрета.
-  `scripts/run-service.ps1` запускает debug-сервис через тот же профиль; ключи/DSN
-  не печатать, профиль не передавать TodoGraph. Перед пересборкой изменённого exe
-  остановить только собственный проверенный debug-процесс, не любой PID на порту.
+  `npm.cmd --prefix web run format:check`. Собранный UI отдаёт Rust `serve-core`
+  при явно настроенном `AINBOX_UI_DIR`; отдельный Node.js runtime не нужен.
+  Запуск/остановка рабочего экземпляра по-прежнему требуют отдельного согласия.
+- Рабочий UI требует вход владельца: `docs/owner-auth.md`. Сохранённый
+  `scripts/open-settings.ps1` — исторический local-grant helper, не fallback
+  для owner Bearer и не способ обхода входа. Пароли/токены у владельца не запрашивать.
 - Read-only проверка локального OpenCode на Windows:
   `./scripts/check-opencode.ps1 -SessionId 'ses_...'` с явным реальным ID сессии.
 - Read-only сравнение структурированных pending forms/permissions с native API:
   `./scripts/check-opencode-pending.ps1 -SessionId 'ses_...'`. Не создаёт сессии,
   не вызывает модель и не отправляет ответы; сравнивает приватные данные в памяти.
   Обычный `cargo test` этот opt-in live тест пропускает.
-- Проверка completion lifecycle на отдельном сервисе/тестовой БД:
-  `./scripts/check-completion-lifecycle.ps1 -AllowTestPrompts`. Требует отдельного
-  согласия на три коротких model calls в собственных тестовых сессиях; не повторять
-  автоматически и не менять модель. Тест создаёт/удаляет только свои сессии.
 - Экспериментальная проверка нового итога:
   `./scripts/check-next-opencode.ps1 -AllowTestPrompt` — создаёт и удаляет собственную
   тестовую сессию, делает один короткий вызов модели. Текущий статус — в `README.md`.

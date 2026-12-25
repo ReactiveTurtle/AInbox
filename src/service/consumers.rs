@@ -2,8 +2,7 @@ use std::future::Future;
 
 use super::{InboxRepository, InboxService, ServiceError, token_hash};
 use crate::consumers::{
-    ConsumerInboxEntry, ConsumerInboxPage, ConsumerRegistration, CreatedInboxClient, InboxClient,
-    InboxClientInfo,
+    ConsumerInboxEntry, ConsumerInboxPage, InboxClient, InboxClientInfo,
     actions::{ActionReceipt, ConsumerActionDraft, PublishedAction},
 };
 
@@ -20,10 +19,6 @@ pub trait ConsumerRepository: InboxRepository {
         id: i64,
         operation_id: &str,
     ) -> impl Future<Output = Result<ActionReceipt, ServiceError>> + Send;
-    fn register_inbox_client(
-        &self,
-        name: &str,
-    ) -> impl Future<Output = Result<CreatedInboxClient, ServiceError>> + Send;
     fn inbox_client_info(
         &self,
         client: &InboxClient,
@@ -76,19 +71,6 @@ impl<R: ConsumerRepository> InboxService<R> {
             .consumer_action_receipt(client, id, operation_id)
             .await
     }
-    pub async fn register_inbox_client(
-        &self,
-        draft: ConsumerRegistration,
-    ) -> Result<CreatedInboxClient, ServiceError> {
-        let name = draft.name.trim();
-        if !crate::inbox::single_line(name, 120) {
-            return Err(ServiceError::Invalid(
-                "name must contain 1-120 characters without controls",
-            ));
-        }
-        self.repository.register_inbox_client(name).await
-    }
-
     pub async fn inbox_client_info(
         &self,
         client: &InboxClient,
@@ -104,14 +86,10 @@ impl<R: ConsumerRepository> InboxService<R> {
         &self,
         token: &str,
     ) -> Result<InboxClient, ServiceError> {
-        if token.len() != 71
-            || !token.starts_with("ainbox_")
-            || !token.as_bytes()[7..].iter().all(u8::is_ascii_hexdigit)
-        {
-            return Err(ServiceError::Unauthorized);
-        }
+        let credential = ainbox_domain::consumers::credential::ConsumerCredential::parse(token)
+            .map_err(|_| ServiceError::Unauthorized)?;
         self.repository
-            .inbox_client(&token_hash(token))
+            .inbox_client(&token_hash(credential.as_str()))
             .await?
             .ok_or(ServiceError::Unauthorized)
     }

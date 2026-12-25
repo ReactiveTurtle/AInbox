@@ -1,10 +1,18 @@
-use crate::{Entry, Error, Page};
+#[cfg(test)]
+use crate::Entry;
+use crate::{Error, Page};
 use reqwest::{Client, Response, StatusCode, Url};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::time::Duration;
+mod projection;
+mod retirement;
+use projection::valid_entry;
 
-fn client() -> Result<Client, Error> {
+#[cfg(test)]
+mod identity_tests;
+
+pub(crate) fn client() -> Result<Client, Error> {
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -29,7 +37,10 @@ pub(crate) fn loopback(origin: &str) -> Result<Url, Error> {
     }
     Ok(url)
 }
-async fn decode<T: DeserializeOwned>(mut response: Response, max: usize) -> Result<T, Error> {
+pub(crate) async fn decode<T: DeserializeOwned>(
+    mut response: Response,
+    max: usize,
+) -> Result<T, Error> {
     if response
         .content_length()
         .is_some_and(|size| size > max as u64)
@@ -165,12 +176,40 @@ impl Consumer {
         operation: &str,
         text: Option<&str>,
     ) -> Result<Value, Error> {
+        self.action_payload(
+            entry,
+            operation,
+            text.map(|text| json!({"type":"newTask","text":text})),
+        )
+        .await
+    }
+    pub(crate) async fn answer_question(
+        &self,
+        entry: i64,
+        operation: &str,
+        answer: Option<&Value>,
+    ) -> Result<Value, Error> {
+        self.action_payload(
+            entry,
+            operation,
+            answer.map(|answer| json!({"type":"answerQuestion","answer":answer})),
+        )
+        .await
+    }
+    async fn action_payload(
+        &self,
+        entry: i64,
+        operation: &str,
+        action: Option<Value>,
+    ) -> Result<Value, Error> {
         let path = format!("v1/consumers/inbox/{entry}/actions");
-        let response = if let Some(text) = text {
+        let is_post = action.is_some();
+        let response = if let Some(mut action) = action {
+            action["operationId"] = json!(operation);
             self.client
                 .post(self.base.join(&path).map_err(|_| Error::Configuration)?)
                 .header(reqwest::header::AUTHORIZATION, self.authorization.clone())
-                .json(&json!({"operationId":operation,"type":"newTask","text":text}))
+                .json(&action)
                 .send()
                 .await
         } else {
@@ -205,46 +244,66 @@ impl Consumer {
                 }
                 Ok(receipt)
             }
-            401 | 403 => Ok(json!({"operationId":operation,"state":"rejected"})),
-            409 if text.is_some() => Ok(json!({"operationId":operation,"state":"stale"})),
-            404 if text.is_some() => Ok(json!({"operationId":operation,"state":"rejected"})),
+            401 | 403 if is_post => Ok(json!({"operationId":operation,"state":"rejected"})),
+            401 => Err(Error::Unauthorized),
+            403 => Err(Error::Forbidden),
+            409 if is_post => Ok(json!({"operationId":operation,"state":"stale"})),
+            404 if is_post => Ok(json!({"operationId":operation,"state":"rejected"})),
             _ => Err(Error::Unavailable),
         }
     }
 }
-fn valid_entry(entry: &Entry, after: i64) -> bool {
-    entry.id > after
-        && entry.source.id > 0
-        && entry.created_at_millis > 0
-        && !entry.title.trim().is_empty()
-        && entry.title.chars().count() <= 240
-        && !entry.title.chars().any(char::is_control)
-        && !entry.message.trim().is_empty()
-        && !entry.message.contains('\0')
-        && entry.message.len() <= 1024 * 1024
-        && entry.source.name.len() <= 1024
-        && entry.source_ref.as_ref().is_none_or(Value::is_object)
-        && entry.session_title.as_ref().is_none_or(|title| {
-            !title.trim().is_empty()
-                && title.chars().count() <= 240
-                && !title.chars().any(char::is_control)
-        })
-        && (entry.completion.is_none()
-            || (entry.question.is_none()
-                && entry.source_ref.as_ref().is_some_and(|reference| {
-                    reference
-                        .get("sessionId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| !id.is_empty())
-                        && reference
-                            .get("messageId")
-                            .and_then(Value::as_str)
-                            .is_some_and(|id| !id.is_empty())
-                        && reference.get("requestId").is_none_or(Value::is_null)
-                })))
+
+#[cfg(test)]
+mod question_projection_tests {
+    use super::*;
+
+    fn entry() -> Value {
+        json!({"id":1,"source":{"id":2,"name":"OpenCode"},"title":"Question","message":"Waiting",
+            "createdAtMillis":3,"state":"active","sourceRef":{"sessionId":"ses_one","requestId":"frm_one"},
+            "question":{"fields":[{"type":"text","key":"internal_key","title":"Ваш ответ","required":true}]},
+            "availableActions":["answerQuestion"]})
+    }
+    #[test]
+    fn question_entry_is_typed_addressed_and_not_an_informational_completion() {
+        let entry: Entry = serde_json::from_value(entry()).unwrap();
+        assert!(valid_entry(&entry, 0));
+        assert!(!entry.informational());
+        assert!(entry.parts().concat().contains("Ваш ответ"));
+        assert!(!entry.parts().concat().contains("internal_key"));
+    }
+    #[test]
+    fn question_requires_its_original_request_and_cannot_be_a_completion() {
+        for key in ["sessionId", "requestId"] {
+            let mut raw = entry();
+            raw["sourceRef"].as_object_mut().unwrap().remove(key);
+            assert!(!valid_entry(&serde_json::from_value(raw).unwrap(), 0));
+        }
+        let mut raw = entry();
+        raw["completion"] = json!({});
+        assert!(!valid_entry(&serde_json::from_value(raw).unwrap(), 0));
+    }
+    #[tokio::test]
+    async fn forbidden_status_get_is_not_proof_that_a_started_action_was_rejected() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new().route(
+            "/v1/consumers/inbox/{entry}/actions/{operation}",
+            axum::routing::get(|| async { StatusCode::FORBIDDEN }),
+        );
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let consumer = Consumer::new(&origin, 1, &format!("ainbox_{}", "a".repeat(64))).unwrap();
+        let result = consumer
+            .answer_question(1, "00000000-0000-4000-8000-000000000001", None)
+            .await;
+        task.abort();
+        assert!(matches!(result, Err(Error::Forbidden)));
+    }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Envelope<T> {
     ok: bool,
     result: Option<T>,
@@ -252,7 +311,7 @@ struct Envelope<T> {
     description: Option<String>,
     parameters: Option<ResponseParameters>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct ResponseParameters {
     retry_after: Option<i64>,
 }
@@ -269,6 +328,7 @@ pub struct Bot {
     base: Url,
     token: String,
     id: i64,
+    hub: Option<(String, reqwest::header::HeaderValue)>,
 }
 impl Bot {
     pub(crate) async fn identify(&self) -> Result<crate::setup::BotIdentity, Error> {
@@ -319,16 +379,21 @@ impl Bot {
         Ok(())
     }
     pub(crate) async fn updates(&self, offset: i64) -> Result<Vec<Value>, Error> {
-        self.updates_timeout(offset, 10).await
+        self.updates_timeout(offset, 10, false).await
     }
     pub(crate) async fn reply_updates(&self, offset: i64) -> Result<Vec<Value>, Error> {
-        self.updates_timeout(offset, 1).await
+        self.updates_timeout(offset, 1, true).await
     }
-    async fn updates_timeout(&self, offset: i64, timeout: i64) -> Result<Vec<Value>, Error> {
+    async fn updates_timeout(
+        &self,
+        offset: i64,
+        timeout: i64,
+        callbacks: bool,
+    ) -> Result<Vec<Value>, Error> {
         let (status, envelope) = self
             .call::<Vec<Value>>(
                 "getUpdates",
-                json!({"offset":offset,"timeout":timeout,"limit":100,"allowed_updates":["message"]}),
+                json!({"offset":offset,"timeout":timeout,"limit":100,"allowed_updates":if callbacks{vec!["message","callback_query"]}else{vec!["message"]}}),
             )
             .await?;
         if status == StatusCode::CONFLICT {
@@ -372,7 +437,62 @@ impl Bot {
             base,
             token,
             id,
+            hub: None,
         })
+    }
+    /// A device credential is not a Bot token. The hub, not this transport, polls Telegram.
+    pub fn via_hub(id: i64, origin: &str, device: &str, key: &str) -> Result<Self, Error> {
+        if id <= 0 || !crate::relay::valid_id(device) || !crate::relay::valid_key(key) {
+            return Err(Error::Configuration);
+        }
+        let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|_| Error::Configuration)?;
+        authorization.set_sensitive(true);
+        Ok(Self {
+            client: client()?,
+            base: crate::relay::origin(origin)?,
+            token: String::new(),
+            id,
+            hub: Some((device.to_owned(), authorization)),
+        })
+    }
+    pub(crate) fn hub_binding(&self) -> Option<(&str, &str)> {
+        self.hub
+            .as_ref()
+            .map(|(device, _)| (self.base.as_str(), device.as_str()))
+    }
+    pub(crate) async fn register_pairing(&self, hash: &str, expires: i64) -> Result<(), Error> {
+        let Some((_, authorization)) = &self.hub else {
+            return Ok(());
+        };
+        let response = self
+            .client
+            .post(
+                self.base
+                    .join("v1/device/pairing")
+                    .map_err(|_| Error::Configuration)?,
+            )
+            .header(reqwest::header::AUTHORIZATION, authorization.clone())
+            .json(&json!({"hash":hash,"expiresAtMillis":expires}))
+            .send()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(Error::Unavailable)
+        }
+    }
+    pub(crate) async fn raw(
+        &self,
+        method: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Error> {
+        let (status, envelope) = self.call::<Value>(method, body).await?;
+        Ok((
+            status,
+            serde_json::to_value(envelope).map_err(|_| Error::InvalidResponse)?,
+        ))
     }
     pub(crate) fn id(&self) -> i64 {
         self.id
@@ -382,14 +502,17 @@ impl Bot {
         method: &str,
         body: Value,
     ) -> Result<(StatusCode, Envelope<T>), Error> {
-        let url = self
-            .base
-            // A token's colon must not be interpreted as a relative URL scheme.
-            .join(&format!("./bot{}/{method}", self.token))
-            .map_err(|_| Error::Configuration)?;
-        let response = self
-            .client
-            .post(url)
+        let path = if self.hub.is_some() {
+            format!("v1/device/bot/{method}")
+        } else {
+            format!("./bot{}/{method}", self.token)
+        };
+        let url = self.base.join(&path).map_err(|_| Error::Configuration)?;
+        let mut request = self.client.post(url);
+        if let Some((_, authorization)) = &self.hub {
+            request = request.header(reqwest::header::AUTHORIZATION, authorization.clone());
+        }
+        let response = request
             .json(&body)
             .send()
             .await
@@ -422,6 +545,10 @@ impl Bot {
             is_bot: bool,
         }
         let (status, envelope) = self.call::<Identity>("getMe", json!({})).await?;
+        // A temporary Telegram outage is not evidence that the credential is invalid.
+        if status.is_server_error() {
+            return Err(Error::Unavailable);
+        }
         if !status.is_success()
             || !envelope.ok
             || envelope.result.is_none_or(|b| b.id != self.id || !b.is_bot)
@@ -431,17 +558,24 @@ impl Bot {
         Ok(())
     }
     pub(crate) async fn send(&self, chat: i64, text: &str) -> SendResult {
+        self.send_markup(chat, text, None).await
+    }
+    pub(crate) async fn send_markup(
+        &self,
+        chat: i64,
+        text: &str,
+        markup: Option<&Value>,
+    ) -> SendResult {
         #[derive(Deserialize)]
         struct Sent {
             message_id: i64,
         }
-        match self
-            .call::<Sent>(
-                "sendMessage",
-                json!({"chat_id":chat,"text":text,"link_preview_options":{"is_disabled":true}}),
-            )
-            .await
-        {
+        let mut body =
+            json!({"chat_id":chat,"text":text,"link_preview_options":{"is_disabled":true}});
+        if let Some(markup) = markup {
+            body["reply_markup"] = markup.clone();
+        }
+        match self.call::<Sent>("sendMessage", body).await {
             Ok((status, envelope)) if status.is_success() && envelope.ok => match envelope.result {
                 Some(sent) if sent.message_id > 0 => SendResult::Sent(sent.message_id),
                 _ => SendResult::Unknown,
@@ -456,41 +590,39 @@ impl Bot {
             _ => SendResult::Unknown,
         }
     }
-    pub(crate) async fn retire(
+    pub(crate) async fn edit_question(
         &self,
         chat: i64,
-        id: i64,
-        stop: Option<&tokio::sync::watch::Receiver<bool>>,
-    ) -> Result<bool, Error> {
-        let (status, envelope) = self
-            .call::<bool>("deleteMessage", json!({"chat_id":chat,"message_id":id}))
+        message: i64,
+        text: &str,
+        markup: &Value,
+    ) -> Result<(), Error> {
+        let(status,reply)=self.call::<Value>("editMessageText",json!({"chat_id":chat,"message_id":message,"text":text,"reply_markup":markup,"link_preview_options":{"is_disabled":true}})).await?;
+        if status.is_success() && reply.ok
+            || status == StatusCode::BAD_REQUEST
+                && !reply.ok
+                && reply.error_code == Some(400)
+                && reply
+                    .description
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("Bad Request: message is not modified"))
+        {
+            Ok(())
+        } else {
+            Err(Error::Unavailable)
+        }
+    }
+    pub(crate) async fn answer_callback(&self, id: &str, text: &str) -> Result<(), Error> {
+        let (status, reply) = self
+            .call::<bool>(
+                "answerCallbackQuery",
+                json!({"callback_query_id":id,"text":text}),
+            )
             .await?;
-        if status.is_success() && envelope.ok && envelope.result == Some(true) {
-            return Ok(true);
+        if status.is_success() && reply.ok && reply.result == Some(true) {
+            Ok(())
+        } else {
+            Err(Error::Unavailable)
         }
-        if status == StatusCode::BAD_REQUEST && !envelope.ok && envelope.error_code == Some(400) {
-            let description = envelope.description.as_deref().unwrap_or("");
-            if description.contains("message to delete not found") {
-                return Ok(true);
-            }
-            if description.starts_with("Bad Request: message can't be deleted") {
-                if crate::stopping(stop) {
-                    return Ok(false);
-                }
-                let (status, edited) = self.call::<Value>("editMessageText", json!({"chat_id":chat,"message_id":id,"text":"🗃️ Неактуально.","reply_markup":{"inline_keyboard":[]}})).await?;
-                if status.is_success() && edited.ok
-                    || status == StatusCode::BAD_REQUEST
-                        && !edited.ok
-                        && edited.error_code == Some(400)
-                        && edited
-                            .description
-                            .as_deref()
-                            .is_some_and(|v| v.starts_with("Bad Request: message is not modified"))
-                {
-                    return Ok(true);
-                }
-            }
-        }
-        Err(Error::Unavailable)
     }
 }

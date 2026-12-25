@@ -4,9 +4,13 @@ import { createServer } from "node:http";
 import { createServer as tcpServer } from "node:net";
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
-import { startCompletionSource } from "../src/completion-source.mjs";
+import { startCompletionSource as startSource } from "../src/completion-source.mjs";
 import { COMPLETION_EVENT_TYPES } from "../src/completion-bridge.mjs";
+import { QUESTION_EVENT_TYPES } from "../src/question-bridge.mjs";
 import { sessionInfo } from "./fixtures/session-info.mjs";
+
+const emptyQuestions = async () => ({ listPending: async () => [], getForm: async () => { throw new Error("Unexpected native form read"); } });
+const startCompletionSource = (ctx, options) => startSource(ctx, { openQuestions: emptyQuestions, ...options });
 
 function channel() {
   const entries = [];
@@ -43,6 +47,7 @@ function channel() {
 function memory() {
   const records = new Map();
   return { records, async get(key) { return structuredClone(records.get(key)); },
+    async scan({prefix}) { return {entries: [...records].filter(([key]) => key.startsWith(prefix)).map(([key,value]) => ({key,value:structuredClone(value)}))}; },
     async set(key, value) { records.set(key, structuredClone(value)); } };
 }
 function vault() {
@@ -69,7 +74,7 @@ async function canBind(port) {
 async function core(t) {
   const token = `ainbox_${randomBytes(32).toString("hex")}`;
   const f = { posts: 0, gets: 0, events: [], states: new Map(), revoked: false, unavailable: false, loseRegistration: false, draft: null, token,
-    completionPolicy: { enabled: true, revision: 0, enabledSinceMillis: 0 },
+    retiredPolicyReads: 0,
     policy: { includeChildSessions: false, enabledSinceMillis: null }, policyStatus: 200, policyDisconnect: false, policyHang: false, beforePolicy: null };
   const server = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
@@ -83,7 +88,10 @@ async function core(t) {
       res.writeHead(401); res.end("{}"); return;
     }
     if (req.url === "/v1/producers/current/completion-policy" && req.method === "GET") {
-      res.writeHead(200); res.end(JSON.stringify(f.completionPolicy)); return;
+      f.retiredPolicyReads++; res.writeHead(404); res.end("{}"); return;
+    }
+    if (req.url === "/v1/producers/current" && req.method === "GET") {
+      res.writeHead(200); res.end(JSON.stringify({id:1})); return;
     }
     if (req.url === "/v1/integrations/current" && req.method === "GET") {
       f.gets++;
@@ -111,6 +119,7 @@ async function core(t) {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  t.after(() => assert.equal(f.retiredPolicyReads,0,"Plugin must not consult retired AInbox completion policy"));
   f.baseUrl = `http://127.0.0.1:${server.address().port}/`;
   return f;
 }
@@ -148,7 +157,7 @@ async function context(core, override = {}) {
       return result;
     } },
     event: { subscribe(options) {
-      assert.deepEqual(options.types, [...COMPLETION_EVENT_TYPES]);
+      assert.deepEqual(options.types, [...COMPLETION_EVENT_TYPES, ...QUESTION_EVENT_TYPES]);
       options.signal.addEventListener("abort", () => stream.close(), { once: true });
       return stream;
     } },
@@ -168,9 +177,9 @@ async function execution(f) {
     await f.stream.push(event);
   }
 }
-async function start(t, f, secrets = vault()) {
+async function start(t, f, secrets = vault(), extra = {}) {
   const diagnostics = [];
-  const source = await startCompletionSource(f.ctx, { openSecrets: secrets.openSecrets, report: code => diagnostics.push(code) });
+  const source = await startCompletionSource(f.ctx, { openSecrets: secrets.openSecrets, report: code => diagnostics.push(code), ...extra });
   t.after(() => source.close());
   await source.idle();
   return { source, secrets, diagnostics };
@@ -205,6 +214,157 @@ test("disabled setup touches no credentials, listeners, storage or subscriptions
   const source = await startCompletionSource({ options: {}, app: {} }, { openSecrets: async () => { opened = true; throw new Error("must not run"); } });
   await source.idle(); await source.close();
   assert.equal(opened, false);
+});
+
+function nativeForm(sessionID, id = "frm_one") {
+  return { id, sessionID, title: "Выбор окружения", state: { status: "pending" }, fields: [
+    { key: "target", type: "string", title: "Куда?", required: true, custom: false, options: [{ value: "stable-value", label: "Тест" }] },
+    { key: "note", type: "string", title: "Комментарий", required: false },
+    { key: "checks", type: "multiselect", title: "Проверки", required: false, custom: false, options: [{ value: "smoke", label: "Короткая" }] },
+  ] };
+}
+const formEvent = (form, type = "form.created", extra = {}) => ({ id: `evt_${form.id}_${type.replaceAll(".", "_")}`, created: 1,
+  type, data: type === "form.created" ? { form } : { sessionID: form.sessionID, id: form.id }, ...extra });
+function nativeForms(...values) {
+  const forms = new Map(values.map(value => [`${value.sessionID}:${value.id}`, value]));
+  const f = { forms, unavailable: false, opens: 0, replies: [], loseReply: false };
+  f.openQuestions = async () => {
+    f.opens++;
+    return { async listPending() {
+      if (f.unavailable) throw new Error("Private forms unavailable");
+      return [...forms.values()].filter(form => form.state.status === "pending").map(form => structuredClone(form));
+    }, async getForm({ sessionID, formID }) {
+      if (f.unavailable) throw new Error("Private forms unavailable");
+      const form = forms.get(`${sessionID}:${formID}`);
+      if (!form) throw new Error("No such form");
+      return structuredClone(form);
+    }, async reply(input) {
+      f.replies.push(structuredClone(input));
+      const form = forms.get(`${input.sessionID}:${input.formID}`);
+      if (!form || form.state.status !== "pending") throw Object.assign(new Error("Settled"), { code: "native_question_stale" });
+      form.state = { status: "answered", answer: structuredClone(input.answer) };
+      if (f.loseReply) throw new Error("Uncertain fixture reply");
+    } };
+  };
+  return f;
+}
+test("runtime startup snapshot publishes root/child questions with completion and child completion OFF", async t => {
+  const http = await core(t), f = await context(http);
+  await f.ctx.storage.set("ainbox/v1/opencode-completion-default", {version:1,enabled:false,revision:1,enabledSinceMillis:null});
+  f.ctx.options.sessions = [];
+  f.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, f.ctx.location, "project_one", sessionID === "ses_child" ? { parentID: "ses_one" } : {});
+  const forms = nativeForms(nativeForm("ses_one"), nativeForm("ses_child", "frm_child"));
+  const { source } = await start(t, f, vault(), forms);
+  assert.equal((await source.getWatch({ sessionID: "ses_one" })).enabled, false);
+  assert.equal(http.policy.includeChildSessions, false);
+  assert.equal(http.events.length, 2);
+  assert.deepEqual(http.events.map(event => event.sourceRef.sessionId).sort(), ["ses_child", "ses_one"]);
+  assert.ok(http.events.every(event => event.state === "active" && event.question));
+  assert.deepEqual(http.events[0].question.fields.map(field => field.type), ["singleChoice", "text", "multipleChoice"]);
+  assert.equal((await source.questionStatus()).pendingEvents, 0);
+  assert.equal(forms.opens, 1);
+});
+test("built-in question shape without required publishes once with completion OFF and retains exact address", async t => {
+  const http=await core(t),f=await context(http);
+  await f.ctx.storage.set("ainbox/v1/opencode-completion-default",{version:1,enabled:false,revision:1,enabledSinceMillis:null});
+  f.ctx.options.sessions=[];
+  const value={id:"frm_builtin",sessionID:"ses_one",title:"Questions",metadata:{kind:"question",tool:{private:"NOT_A_CALLBACK"}},
+    state:{status:"pending"},fields:[{key:"q0",title:"AInbox test",description:"Synthetic question",type:"string",custom:true,
+      options:[{value:"first",label:"First",description:"One"},{value:"second",label:"Second",description:"Two"}]}]};
+  const forms=nativeForms(value),{source}=await start(t,f,vault(),forms);
+  assert.equal((await source.getWatch({sessionID:"ses_one"})).enabled,false);
+  assert.equal(http.events.length,1);
+  const active=http.events[0];
+  assert.deepEqual(active.sourceRef,{projectId:"project_one",sessionId:"ses_one",requestId:"frm_builtin"});
+  assert.equal(active.question.fields[0].required,false);assert.equal(active.question.fields[0].allowCustom,true);
+  assert.deepEqual(active.question.fields[0].options,value.fields[0].options);
+  assert.ok(!JSON.stringify(active).includes("NOT_A_CALLBACK"));
+  await f.stream.push(formEvent(value));await source.idle();assert.equal(http.events.length,1);
+  value.state={status:"answered",answer:{q0:"first"}};
+  await f.stream.push(formEvent(value,"form.replied"));await source.idle();
+  assert.equal(http.events[1].state,"obsolete");assert.equal(http.events[1].externalId,active.externalId);
+});
+
+test("runtime form events deduplicate, reject foreign location and publish terminal even when reads fail", async t => {
+  const http = await core(t), f = await context(http), forms = nativeForms();
+  const { source } = await start(t, f, vault(), forms);
+  const value = nativeForm("ses_child", "frm_live"); forms.forms.set(`${value.sessionID}:${value.id}`, value);
+  await f.stream.push(formEvent(value, "form.created", { location: { directory: resolve("artifacts/foreign") } }));
+  await source.idle(); assert.equal(http.events.length, 0);
+  await f.stream.push(formEvent(value)); await source.idle();
+  await f.stream.push(formEvent(value)); await source.idle();
+  assert.equal(http.events.length, 1); const id = http.events[0].externalId;
+  forms.unavailable = true;
+  await f.stream.push(formEvent(value, "form.replied")); await source.idle();
+  assert.deepEqual(http.events[1], { externalId: id, state: "obsolete", reason: "answeredElsewhere" });
+  assert.equal((await source.questionStatus()).pendingEvents, 0);
+});
+test("runtime restart reconciles a formerly published question without reviving or duplicating active", async t => {
+  const http = await core(t), f = await context(http), value = nativeForm("ses_one"), forms = nativeForms(value), secrets = vault();
+  const { source } = await start(t, f, secrets, forms);
+  const id = http.events[0].externalId;
+  await source.close();
+  value.state = { status: "cancelled" };
+  const next = await context(http);
+  next.ctx.options = f.ctx.options; next.ctx.storage = f.ctx.storage;
+  const reopened = await start(t, next, secrets, forms);
+  assert.deepEqual(http.events.map(event => [event.externalId, event.state]), [[id, "active"], [id, "obsolete"]]);
+  assert.equal(http.events[1].reason, "sourceClosed");
+  assert.equal((await reopened.source.questionStatus()).pendingEvents, 0);
+});
+test("missing forms binding does not disable completion or invent obsolete questions", async t => {
+  const http = await core(t), f = await context(http);
+  const { source, diagnostics } = await start(t, f, vault(), { openQuestions: async () => { throw new Error("Private missing host"); } });
+  await execution(f); await source.idle();
+  assert.equal(http.events.length, 1); assert.deepEqual(http.events[0].completion, {});
+  assert.ok(diagnostics.includes("native_questions_unavailable"));
+  assert.equal((await source.questionStatus()).knownQuestions, 0);
+});
+test("transient native form failure retains pending and recovers on an event, never closes from absence", async t => {
+  const http = await core(t), f = await context(http), forms = nativeForms();
+  const { source } = await start(t, f, vault(), forms);
+  const value = nativeForm("ses_one"); forms.forms.set(`${value.sessionID}:${value.id}`, value); forms.unavailable = true;
+  await f.stream.push(formEvent(value)); await source.idle();
+  assert.equal(http.events.length, 0); assert.equal((await source.questionStatus()).pendingReads, 1);
+  forms.unavailable = false;
+  await f.stream.push(formEvent(value)); await source.idle();
+  assert.equal(http.events.length, 1); assert.equal(http.events[0].state, "active");
+});
+test("runtime callback answers the exact child question once, independent of completion and newTask", async t => {
+  const http = await core(t), f = await context(http), forms = nativeForms(nativeForm("ses_child", "frm_child"));
+  await f.ctx.storage.set("ainbox/v1/opencode-completion-default", {version:1,enabled:false,revision:1,enabledSinceMillis:null});
+  f.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, f.ctx.location, "project_one", { parentID: "ses_one" });
+  f.ctx.session.prompt = async () => assert.fail("A question must never become a newTask");
+  const { source } = await start(t, f, vault(), forms);
+  const event = http.events.find(event => event.state === "active");
+  const body = { dispatchId: `dispatch_${"b".repeat(64)}`, externalId: event.externalId, sourceRef: event.sourceRef,
+    action: { type: "answerQuestion", answer: { target: "stable-value", note: "Точный child", checks: ["smoke"] } } };
+  const url = `${http.draft.apiBaseUrl}ainbox/v1/connections/${http.callback.routeKey}/actions`;
+  const call = () => fetch(url, { method: "POST", headers: { authorization: `Bearer ${http.callback.token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  assert.deepEqual(await (await call()).json(), { dispatchId: body.dispatchId, state: "accepted" });
+  assert.deepEqual(await (await call()).json(), { dispatchId: body.dispatchId, state: "accepted" });
+  assert.equal(forms.replies.length, 1);
+  assert.deepEqual(forms.replies[0], { sessionID: "ses_child", formID: "frm_child", answer: body.action.answer });
+  await f.stream.push(formEvent(forms.forms.get("ses_child:frm_child"), "form.replied")); await source.idle();
+  assert.ok(http.events.some(item => item.externalId === event.externalId && item.state === "obsolete"));
+});
+test("runtime question callback rejects invalid answers and retains unknown without a second native application", async t => {
+  const http = await core(t), f = await context(http), forms = nativeForms(nativeForm("ses_one"));
+  f.ctx.session.get = async ({ sessionID }) => sessionInfo(sessionID, f.ctx.location);
+  f.ctx.session.prompt = async () => assert.fail("Not a task");
+  await start(t, f, vault(), forms);
+  const event = http.events.find(event => event.state === "active");
+  const body = { dispatchId: `dispatch_${"c".repeat(64)}`, externalId: event.externalId, sourceRef: event.sourceRef,
+    action: { type: "answerQuestion", answer: { target: "unknown-option" } } };
+  const url = `${http.draft.apiBaseUrl}ainbox/v1/connections/${http.callback.routeKey}/actions`;
+  const call = () => fetch(url, { method: "POST", headers: { authorization: `Bearer ${http.callback.token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  assert.equal((await (await call()).json()).state, "rejected"); assert.equal(forms.replies.length, 0);
+  body.dispatchId = `dispatch_${"d".repeat(64)}`;
+  body.action.answer = { target: "stable-value", note: "Will be applied", checks: [] }; forms.loseReply = true;
+  assert.equal((await (await call()).json()).state, "unknown");
+  assert.equal((await (await call()).json()).state, "unknown");
+  const receipt = await fetch(`${url}/${body.dispatchId}`, { headers: { authorization: `Bearer ${http.callback.token}` } });
+  assert.equal((await receipt.json()).state, "unknown"); assert.equal(forms.replies.length, 1);
 });
 
 test("startup progress identifies a credential-store failure without opening a native subscription", async t => {
@@ -283,9 +443,9 @@ test("invalid, compacted-away or duplicated exact native context message retains
 test("two project sources share the configured listener but isolate watch, secrets, reads and unload", async t => {
   const httpA = await core(t);
   const httpB = await core(t);
-  httpA.completionPolicy = httpB.completionPolicy = {enabled:false,revision:0,enabledSinceMillis:null};
   const a = await context(httpA);
   const b = await context(httpB);
+  for (const f of [a,b]) await f.ctx.storage.set("ainbox/v1/opencode-completion-default", {version:1,enabled:false,revision:0,enabledSinceMillis:null});
   a.ctx.options.sessions = [];
   b.ctx.options.sessions = [];
   b.ctx.options.providerPort = a.ctx.options.providerPort;
@@ -329,6 +489,28 @@ test("two project sources share the configured listener but isolate watch, secre
   assert.equal(httpB.events[0].sourceRef.projectId, "project_b");
   await sourceB.close();
   await canBind(a.ctx.options.providerPort);
+});
+
+test("plugin default is shared across two project runtimes, not AInbox policy; session exceptions remain isolated", async t => {
+  const httpA=await core(t),httpB=await core(t),a=await context(httpA),b=await context(httpB);
+  b.ctx.storage=a.ctx.storage;
+  b.ctx.options.providerPort=a.ctx.options.providerPort;
+  b.ctx.location={directory:resolve("artifacts/shared-default-b"),project:{id:"project_b"}};
+  b.ctx.session.get=async({sessionID})=>sessionInfo(sessionID,b.ctx.location,"project_b");
+  const {source:one}=await start(t,a),{source:two}=await start(t,b);
+  assert.equal((await one.getGlobalWatch({sessionID:"ses_one"})).enabled,true);
+  await one.setGlobalWatch({sessionID:"ses_one",enabled:false,expectedRevision:0});
+  assert.equal((await two.getGlobalWatch({sessionID:"ses_one"})).enabled,false);
+  assert.equal((await two.getWatch({sessionID:"ses_one"})).enabled,false);
+  await one.setWatchMode({sessionID:"ses_one",mode:"on",expectedRevision:0});
+  assert.equal((await one.getWatch({sessionID:"ses_one"})).enabled,true);
+  assert.equal((await two.getWatch({sessionID:"ses_one"})).mode,"inherit");
+  await assert.rejects(two.setGlobalWatch({sessionID:"ses_one",enabled:true,expectedRevision:0}),{code:"watch_conflict"});
+  await two.setGlobalWatch({sessionID:"ses_one",enabled:true,expectedRevision:1});
+  assert.equal((await one.getGlobalWatch({sessionID:"ses_one"})).revision,2);
+  assert.equal((await two.getWatch({sessionID:"ses_one"})).enabled,true);
+  assert.equal((await one.getWatch({sessionID:"ses_one"})).mode,"on");
+  assert.equal(httpA.retiredPolicyReads+httpB.retiredPolicyReads,0);
 });
 
 test("public setup addresses metadata first: selected child and nested child suppressed, independent roots published", async t => {
@@ -786,7 +968,7 @@ test("public fresh enrollment retries restored child read without timer or new n
 test("enabled source permits absent/empty seed and owns watch RPC registration disposal", async t => {
   for (const sessions of [undefined, []]) {
     const http = await core(t), f = await context(http), secrets = vault();
-    http.completionPolicy={enabled:false,revision:0,enabledSinceMillis:null};
+    await f.ctx.storage.set("ainbox/v1/opencode-completion-default", {version:1,enabled:false,revision:0,enabledSinceMillis:null});
     f.ctx.options.sessions = sessions;
     let handlers, disposed = 0;
     const source = await startCompletionSource(f.ctx, { openSecrets: secrets.openSecrets, registerWatch: async methods => {

@@ -13,6 +13,10 @@ $owned+=@('src/service/action_dispatch.rs','src/sqlite/action_dispatch.rs','test
 $owned+=@('integrations/telegram/src/lib.rs','integrations/telegram/src/http.rs','integrations/telegram/src/journal.rs','integrations/telegram/src/journal/replies.rs','integrations/telegram/src/replies.rs','integrations/telegram/src/setup.rs','integrations/telegram/src/manager.rs','integrations/telegram/src/control/management.rs','src/service/telegram_control.rs','src/service/telegram_control/wire.rs','tests/support/minimum_reply.rs')
 $owned+=@('tests/support/telegram_test_delivery.rs')
 $owned+=@('src/service/integration_admin.rs','src/service/http/integrations.rs','tests/integrations_sqlite.rs')
+$owned+=@('integrations/telegram/src/questions.rs')
+$owned+=@('integrations/telegram/src/questions/draft.rs','integrations/telegram/src/journal/questions.rs')
+$owned+=@('tests/support/telegram_questions.rs')
+$owned+=@('integrations/telegram/src/questions/draft_tests.rs')
 $result=[ordered]@{status='failed';session=$env:BOY_SCOUT_VERIFY_SESSION;phases=@();nativeCalls=0;modelCalls=0;realTelegramCalls=0;realProducerCallbackCalls=0;installed=$false;credentialStoreWrites=0;scope='core-admission-status-only'}
 if($CallbackBinding){$result.scope='core-admission-binding-and-fixture-dispatch'}
 if($MinimumReply){$result.scope='minimum-telegram-reply-through-core-and-node-runtime'}
@@ -41,21 +45,13 @@ try {
     Phase clippy {cargo clippy --offline --workspace --all-targets --locked --no-default-features -- -D warnings}
     Phase targeted {cargo test --offline --locked --no-default-features --test consumer_actions_sqlite}
     if($CallbackBinding){Phase callbackBinding {cargo test --offline --locked --no-default-features --test producer_callback_sqlite}}
+    if($MinimumReply){Phase telegramQuestions {cargo test --offline --locked --no-default-features --test telegram_consumer question_flow:: -- --nocapture}}
     if($MinimumReply){Phase minimumReply {cargo test --offline --locked --no-default-features --test telegram_consumer minimum_reply:: -- --nocapture}}
     Phase workspace {cargo test --offline --workspace --locked --no-default-features}
     & cargo fmt --all -- --check *> (Join-Path $output 'fullFmt.log')
     $result.phases+=@{name='fullFmt';exit=$LASTEXITCODE}
     $result.fullFmtPassed=($LASTEXITCODE -eq 0)
-    if(-not $result.fullFmtPassed){
-        $known=@('src/postgres.rs','src/postgres/completion.rs','src/postgres/delivery.rs','src/postgres/screenshot_completion.rs','src/service/telegram.rs','src/service/telegram/anchored_screenshots.rs','src/service/telegram/screenshots.rs')
-        $actual=@(Get-Content (Join-Path $output 'fullFmt.log')|Select-String '^Diff in (.+):\d+:$'|ForEach-Object {
-            $full=$_.Matches[0].Groups[1].Value
-            if($full.StartsWith('\\?\')){$full=$full.Substring(4)}
-            [IO.Path]::GetRelativePath($root,$full).Replace('\','/')
-        }|Sort-Object -Unique)
-        if($actual.Count -eq 0 -or @($actual|Where-Object {$_ -notin $known}).Count){throw 'New full formatting failure outside known legacy baseline'}
-        $result.formatBaselineFiles=$actual
-    }
+    if(-not $result.fullFmtPassed){throw 'Workspace formatting failed'}
     Phase build {cargo build --offline --locked --no-default-features -p ainbox}
     foreach($input in $result.inputHashes){if((Get-FileHash -LiteralPath $input.path).Hash -ne $input.sha256){throw 'Verified input changed during checks'}}
     $result.status=if($result.fullFmtPassed){'passed'}else{'checks-passed-with-format-baseline'}

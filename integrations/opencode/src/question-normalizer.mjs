@@ -40,11 +40,13 @@ function field(source) {
   if (!record(source) || !text(source.key) || !text(source.type)) invalid();
   if (!["string", "multiselect"].includes(source.type)) unsupported();
   if (!only(source, ["key", "type", "title", "description", "required", "options", "custom"])) unsupported();
-  // Native omission is valid, but its meaning is not established by this slice.
-  if (!Object.hasOwn(source, "required") || !Object.hasOwn(source, "title")) unsupported();
-  if (typeof source.required !== "boolean" || !text(source.title)) invalid();
+  // Verified on native 2.2.7: omitted required accepts missing/empty answers,
+  // exactly like explicit false. Title/custom omissions remain unverified.
+  if (!Object.hasOwn(source, "title")) unsupported();
+  const required = Object.hasOwn(source, "required") ? source.required : false;
+  if (typeof required !== "boolean" || !text(source.title)) invalid();
   if (!line(source.key, 200) || !line(source.title, 240)) unrepresentable();
-  const common = { key: source.key, title: source.title, ...description(source), required: source.required };
+  const common = { key: source.key, title: source.title, ...description(source), required };
   if (source.type === "string" && !Object.hasOwn(source, "options")) {
     if (Object.hasOwn(source, "custom")) unsupported();
     return { ...common, type: "text" };

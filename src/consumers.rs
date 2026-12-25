@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::integrations::events::{Completion, SourceReference};
+use crate::integrations::project_context::ProjectContext;
 use crate::integrations::questions::Question;
 
 pub mod actions;
@@ -44,17 +45,7 @@ pub struct CreatedInboxClient {
 /// Canonical lowercase UUIDv4, generated once per explicit owner creation attempt.
 /// This is an operation identifier, never an authentication credential.
 pub(crate) fn valid_creation_id(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 36
-        && bytes.iter().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_digit() || matches!(*byte, b'a'..=b'f')
-            }
-        })
-        && bytes[14] == b'4'
-        && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
+    ainbox_domain::consumers::owner::CreationId::parse(value).is_ok()
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -115,6 +106,9 @@ pub struct ConsumerInboxEntry {
     /// Immutable display snapshot, never an action address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_title: Option<String>,
+    /// Saved source display only; source_ref.project_id remains the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_context: Option<ProjectContext>,
     /// Advisory current actions, rechecked transactionally on POST.
     #[serde(default)]
     pub available_actions: Vec<actions::ActionKind>,

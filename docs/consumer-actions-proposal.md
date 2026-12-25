@@ -8,8 +8,18 @@
 в ITR-124. Standalone plugin handler/ledger проверен на injected native fixtures
 в ITR-125. ITR-129 соединяет newTask runtime и Telegram reply input: сквозной
 fake Bot→core HTTP/SQLite→Node runtime→fake native и общий UI consent проверены;
-рабочая установка ещё не обновлена. Native answerQuestion/forms и Telegram
-questions UI этим минимумом не подключены.
+рабочая установка позднее обновлена, но replies/polling остались OFF до отдельного
+owner consent. В ITR134–136 официальный client2.2.7, questions publication и
+answerQuestion callback подключены в исходном коде и проверены private native
+root/child без модели/рабочего бота (Node220 PASS). Telegram questions UI/input
+подключены в ITR137/138 на fixtures: durable draft/buttons/text/explicit submit,
+root/child и cleanup, Rust309/Node220 PASS. Question-capable UI/adapter/r026
+установлены локально в ITR141, journal v5/preservation/served UI/native active PASS,
+без core/OpenCode restart. Отдельный UI consent на canAnswerQuestions проверен
+visible Chrome на disposable Rust/SQLite. Затем в ITR146 владелец отдельно
+разрешил и включил через owner UI replies/polling и canCreateTask/canAnswerQuestions
+только 137 уже read-granted текущим inbox. Read/прочие права сохранены; settings GET
+подтверждены. Без тестовых сообщений, model calls, restart и реального reply E2E.
 Этот документ описывает полный выбранный контракт, не обещает
 готовность незавершённых срезов.
 Parent: R032/R030; решение ITR-120. Старые маршруты и ключи остаются совместимыми.

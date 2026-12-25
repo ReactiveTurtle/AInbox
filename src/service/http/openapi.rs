@@ -19,16 +19,6 @@ use utoipa_swagger_ui::{Config, SwaggerUi};
 )]
 struct ApiDoc;
 
-#[cfg(feature = "legacy-postgres")]
-#[derive(OpenApi)]
-#[openapi(paths(
-    crate::service::completion_replies::describe,
-    crate::service::completion_replies::reply,
-    crate::service::native_permissions::list,
-    crate::service::native_permissions::reply
-))]
-struct LegacyApiDoc;
-
 #[derive(OpenApi)]
 #[openapi(
     info(title="AInbox Core API", description="SQLite Inbox with separate Producer and Consumer registration/self-management. Consumer registration issues a live key without inbox grants; only owner operations assign grants. No OpenCode session collectors or channel workers. Durable separately authorized actions can call enrolled loopback Producer endpoints. Secrets are returned once and never through GET. Old integration/consumer paths remain compatible aliases. Swagger execution is restricted to GET."),
@@ -37,10 +27,10 @@ struct LegacyApiDoc;
         super::choices::reply, super::choices::resolve, super::choices::cancel,
         super::text_requests::publish, super::text_requests::list, super::text_requests::read,
         super::text_requests::reply, super::text_requests::resolve, super::text_requests::cancel,
-        super::integrations::register, super::integrations::current, super::integrations::revoke,
-        super::integrations::event, super::integrations::completion_policy, super::consumers::register, super::consumers::current,
-        super::consumers::revoke, super::consumers::list, super::consumers::mark_read,
-        super::consumers::action, super::consumers::action_status),
+        crate::api::producer_identity::register, crate::api::producer_identity::current, crate::api::producer_identity::revoke,
+        super::integrations::event, crate::api::consumer_registration::register, crate::api::consumer_self::current,
+        crate::api::consumer_self::revoke, crate::api::consumer_inbox::list, crate::api::consumer_inbox::mark_read,
+        crate::api::consumer_actions::action, crate::api::consumer_actions::action_status),
     modifiers(&ConsumerSecurity, &InboxConsumerSecurity, &ProducerSecurity)
 )]
 struct CoreApiDoc;
@@ -94,13 +84,6 @@ impl Modify for ConsumerSecurity {
 }
 
 pub(super) fn swagger_ui() -> SwaggerUi {
-    #[cfg(feature = "legacy-postgres")]
-    {
-        let mut document = ApiDoc::openapi();
-        document.merge(LegacyApiDoc::openapi());
-        swagger(document)
-    }
-    #[cfg(not(feature = "legacy-postgres"))]
     swagger(ApiDoc::openapi())
 }
 

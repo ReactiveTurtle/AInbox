@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+pub use ainbox_domain::consumers::actions::MAX_MESSAGE_BYTES;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

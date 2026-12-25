@@ -517,7 +517,7 @@ async fn file_backed_http_preserves_auth_addressing_lifecycles_and_history_after
     let active = call(&client, &base, &reader, Method::GET, "/v1/inbox", None)
         .await
         .1;
-    assert_eq!(active["items"].as_array().unwrap().len(), 2);
+    assert_eq!(active["items"], json!([parallel]));
     let history = call(
         &client,
         &base,

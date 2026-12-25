@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    inbox::MAX_MESSAGE_BYTES,
-    integrations::questions::{Question, QuestionField},
-};
+use crate::integrations::questions::{Question, QuestionField};
+use ainbox_domain::consumers::actions::{self as policy, AnswerValueRef};
+
+mod mapping;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -55,44 +55,21 @@ impl ConsumerActionDraft {
         }
     }
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !super::valid_creation_id(self.operation_id()) {
-            return Err("operationId must be a canonical lowercase UUIDv4");
-        }
         match self {
-            Self::NewTask { text, .. }
-                if text.trim().is_empty()
-                    || text.contains('\0')
-                    || text.len() > MAX_MESSAGE_BYTES =>
-            {
-                Err("newTask requires nonblank text without NUL, at most 1 MiB")
-            }
-            Self::AnswerQuestion { answer, .. } => {
-                let mut bytes = 0_usize;
-                for (key, value) in answer {
-                    bytes = bytes.saturating_add(key.len());
-                    match value {
-                        AnswerValue::Text(text) => {
-                            if text.contains('\0') {
-                                return Err("Answer must not contain NUL");
-                            }
-                            bytes = bytes.saturating_add(text.len());
-                        }
-                        AnswerValue::Multiple(values) => {
-                            for text in values {
-                                if text.contains('\0') {
-                                    return Err("Answer must not contain NUL");
-                                }
-                                bytes = bytes.saturating_add(text.len());
-                            }
-                        }
-                    }
-                }
-                if bytes > MAX_MESSAGE_BYTES {
-                    return Err("Answer string values must not exceed 1 MiB");
-                }
-                Ok(())
-            }
-            _ => Ok(()),
+            Self::NewTask { operation_id, text } => policy::validate_new_task(operation_id, text),
+            Self::AnswerQuestion {
+                operation_id,
+                answer,
+            } => policy::validate_answer_payload(
+                operation_id,
+                answer.iter().map(|(key, value)| {
+                    let value = match value {
+                        AnswerValue::Text(text) => AnswerValueRef::Text(text),
+                        AnswerValue::Multiple(values) => AnswerValueRef::Multiple(values),
+                    };
+                    (key.as_str(), value)
+                }),
+            ),
         }
     }
 }

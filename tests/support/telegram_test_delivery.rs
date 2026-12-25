@@ -153,6 +153,6 @@ async fn v2_to_v3_test_receipt_migration_is_binding_checked_and_preserves_delive
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        4
+        9
     );
 }
